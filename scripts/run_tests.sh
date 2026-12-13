@@ -8,4 +8,5 @@ if [[ -z "${PYTHON_BIN:-}" && -z "${VIRTUAL_ENV:-}" && -x .venv/bin/python ]]; t
   PYTHON_BIN=.venv/bin/python
 fi
 
-"${PYTHON_BIN:-python3.14}" -m pytest -q custom_components/krisinformation/tests "$@"
+# Let Home Assistant install its httpx alias before respx imports httpx.
+"${PYTHON_BIN:-python3.14}" -m pytest -p no:respx -q custom_components/krisinformation/tests "$@"
