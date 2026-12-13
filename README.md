@@ -119,6 +119,39 @@ Consecutive items have a consistent 8-pixel gap, including items inside the same
 
 If automatic resource setup is unavailable, add `/local/krisinformation-alert-card.js` manually as a JavaScript module.
 
+### Show the card only when a source has items
+
+Edit the card and open **Visibility > Add condition**. Choose the sources you want to check:
+
+- **VMA only** — choose **Entity state** and check whether the active VMA binary sensor is `on`. You can also check whether the VMA count is above `0`.
+- **News or notices only** — choose **Entity numeric state**, select the news or notices count and set **Above** to `0`.
+- **Any of several sources** — add one **Or** group with a numeric condition above `0` for each count. Separate conditions outside the group must all match.
+
+This example shows the card when any of the three counts is positive. Replace the entity IDs in both places and remove any unused sources and their conditions.
+
+```yaml
+type: custom:krisinformation-alert-card
+entity: sensor.krisinformation_hela_sverige
+news_entity: sensor.krisinformation_hela_sverige_news
+notices_entity: sensor.krisinformation_hela_sverige_notices
+visibility:
+  - condition: or
+    conditions:
+      - condition: numeric_state
+        entity: sensor.krisinformation_hela_sverige
+        above: 0
+      - condition: numeric_state
+        entity: sensor.krisinformation_hela_sverige_news
+        above: 0
+      - condition: numeric_state
+        entity: sensor.krisinformation_hela_sverige_notices
+        above: 0
+```
+
+Save and exit edit mode to test. Inside a stack or grid, wrap the card in a [Conditional card](https://www.home-assistant.io/dashboards/conditional/) and use the same conditions.
+
+Counts reflect the integration's filters. The card's own filters can still hide items. News and notices can remain after an incident ends. An `unavailable` sensor does not satisfy the condition, so a hidden card cannot confirm that there are no alerts.
+
 ## Events and notifications
 
 Sensors show what is available now. Events tell automations what changed. To receive a notification, create an automation that listens for the event you want.
