@@ -11,42 +11,49 @@
         "data": {
           "name": "Name",
           "municipality": "Municipality or county",
-          "language": "Language",
-          "include_update_cancel": "Include Update/Cancel in sensors",
-          "severity_min": "Minimum severity",
-          "api_environment": "VMA API environment",
+          "language": "Content language",
+          "include_update_cancel": "Show VMA updates and cancellations in sensors",
+          "severity_min": "Minimum VMA severity",
+          "api_environment": "VMA feed",
           "include_news": "Include news",
           "include_notices": "Include notices",
           "include_smhi_weather_warnings": "Include SMHI weather warnings in notices",
           "news_days": "Days of news history",
-          "max_items": "Maximum items per content source",
+          "max_items": "Maximum items per news or notice sensor",
           "include_national": "Include national content",
           "include_unlocated": "Include content without a geographic tag"
         },
         "data_description": {
+          "municipality": "VMA alerts use your selected area. For a municipality, news and notices cover the whole county.",
+          "include_update_cancel": "Updates and cancellations can still trigger automations when hidden.",
+          "severity_min": "For example, Severe includes Severe and Extreme alerts. This filter affects the sensors only.",
+          "api_environment": "Test replaces the live VMA feed and can trigger automations. News and notices stay live.",
           "include_smhi_weather_warnings": "Turn this off if you use SMHI Alerts and want to avoid duplicate weather warnings."
         }
-      }
-      ,
+      },
       "reconfigure": {
         "title": "Krisinformation",
         "description": "Configure Krisinformation integration",
         "data": {
           "name": "Name",
           "municipality": "Municipality or county",
-          "language": "Language",
-          "include_update_cancel": "Include Update/Cancel in sensors",
-          "severity_min": "Minimum severity",
-          "api_environment": "VMA API environment",
+          "language": "Content language",
+          "include_update_cancel": "Show VMA updates and cancellations in sensors",
+          "severity_min": "Minimum VMA severity",
+          "api_environment": "VMA feed",
           "include_news": "Include news",
           "include_notices": "Include notices",
           "include_smhi_weather_warnings": "Include SMHI weather warnings in notices",
           "news_days": "Days of news history",
-          "max_items": "Maximum items per content source",
+          "max_items": "Maximum items per news or notice sensor",
           "include_national": "Include national content",
           "include_unlocated": "Include content without a geographic tag"
         },
         "data_description": {
+          "municipality": "VMA alerts use your selected area. For a municipality, news and notices cover the whole county.",
+          "include_update_cancel": "Updates and cancellations can still trigger automations when hidden.",
+          "severity_min": "For example, Severe includes Severe and Extreme alerts. This filter affects the sensors only.",
+          "api_environment": "Test replaces the live VMA feed and can trigger automations. News and notices stay live.",
           "include_smhi_weather_warnings": "Turn this off if you use SMHI Alerts and want to avoid duplicate weather warnings."
         }
       },
@@ -54,6 +61,9 @@
         "title": "Krisinformation",
         "description": "Setup is complete. Click submit to finish. After setup, reload the browser page once to make sure the dashboard card is available immediately."
       }
+    },
+    "error": {
+      "whole_number": "Enter a whole number."
     }
   },
   "options": {
@@ -62,22 +72,28 @@
         "title": "Krisinformation options",
         "description": "Configure VMA, news, notices, and geographic content filtering.",
         "data": {
-          "language": "Language",
-          "include_update_cancel": "Include Update/Cancel in sensors",
-          "severity_min": "Minimum severity",
-          "api_environment": "VMA API environment",
+          "language": "Content language",
+          "include_update_cancel": "Show VMA updates and cancellations in sensors",
+          "severity_min": "Minimum VMA severity",
+          "api_environment": "VMA feed",
           "include_news": "Include news",
           "include_notices": "Include notices",
           "include_smhi_weather_warnings": "Include SMHI weather warnings in notices",
           "news_days": "Days of news history",
-          "max_items": "Maximum items per content source",
+          "max_items": "Maximum items per news or notice sensor",
           "include_national": "Include national content",
           "include_unlocated": "Include content without a geographic tag"
         },
         "data_description": {
+          "include_update_cancel": "Updates and cancellations can still trigger automations when hidden.",
+          "severity_min": "For example, Severe includes Severe and Extreme alerts. This filter affects the sensors only.",
+          "api_environment": "Test replaces the live VMA feed and can trigger automations. News and notices stay live.",
           "include_smhi_weather_warnings": "Turn this off if you use SMHI Alerts and want to avoid duplicate weather warnings."
         }
       }
+    },
+    "error": {
+      "whole_number": "Enter a whole number."
     }
   },
   "entity": {
@@ -87,6 +103,28 @@
       },
       "notices": {
         "name": "Notices"
+      }
+    }
+  },
+  "selector": {
+    "language": {
+      "options": {
+        "sv-se": "Swedish",
+        "en-us": "English"
+      }
+    },
+    "severity_min": {
+      "options": {
+        "minor": "Minor",
+        "moderate": "Moderate",
+        "severe": "Severe",
+        "extreme": "Extreme"
+      }
+    },
+    "api_environment": {
+      "options": {
+        "production": "Live",
+        "test": "Test"
       }
     }
   }

@@ -4,9 +4,15 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+import voluptuous as vol
+from voluptuous_serialize import convert
+
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.config_validation import custom_serializer
+from homeassistant.helpers.translation import async_get_translations
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -14,6 +20,7 @@ from custom_components.krisinformation.const import (
     DOMAIN,
     CONF_NAME,
     CONF_MUNICIPALITY,
+    CONF_ACTIVE_ONLY,
     CONF_LANGUAGE,
     CONF_INCLUDE_UPDATE_CANCEL,
     CONF_SEVERITY_MIN,
@@ -33,6 +40,74 @@ from custom_components.krisinformation.const import (
 )
 
 
+async def _check_controls(hass: HomeAssistant, schema: vol.Schema) -> None:
+    """Check the controls and translated choices delivered to the frontend."""
+    fields = {
+        field["name"]: field
+        for field in convert(schema, custom_serializer=custom_serializer)
+    }
+    for key, maximum in ((CONF_NEWS_DAYS, 30), (CONF_MAX_ITEMS, 50)):
+        box = fields[key]["selector"]["number"]
+        assert box["mode"] == "box"
+        assert (box["min"], box["max"], box["step"]) == (1, maximum, 1)
+
+    for language in ("sv", "en"):
+        translations = await async_get_translations(
+            hass, language, "selector", [DOMAIN]
+        )
+        for key in (CONF_LANGUAGE, CONF_SEVERITY_MIN, CONF_API_ENV):
+            dropdown = fields[key]["selector"]["select"]
+            assert dropdown["mode"] == "dropdown"
+            assert fields[key]["default"] in dropdown["options"]
+            prefix = (
+                f"component.{DOMAIN}.selector.{dropdown['translation_key']}.options"
+            )
+            for value in dropdown["options"]:
+                assert translations[f"{prefix}.{value}"]
+
+
+@pytest.mark.parametrize("step", ["user", "init", "reconfigure"])
+async def test_whole_number_limits(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, step: str
+) -> None:
+    """Reject fractions in every form, then accept the inclusive limits."""
+    mock_config_entry.add_to_hass(hass)
+    manager = hass.config_entries.flow
+    if step == "init":
+        manager = hass.config_entries.options
+        result = await manager.async_init(mock_config_entry.entry_id)
+    else:
+        result = await manager.async_init(
+            DOMAIN, context={"source": step, "entry_id": mock_config_entry.entry_id}
+        )
+
+    result = await manager.async_configure(
+        result["flow_id"], {CONF_NEWS_DAYS: 1.5, CONF_MAX_ITEMS: 5.1}
+    )
+    assert result["type"] == FlowResultType.FORM
+    assert result["step_id"] == step
+    assert result["errors"] == {
+        CONF_NEWS_DAYS: "whole_number",
+        CONF_MAX_ITEMS: "whole_number",
+    }
+
+    with patch(
+        "custom_components.krisinformation.async_setup_entry", return_value=True
+    ):
+        result = await manager.async_configure(
+            result["flow_id"], {CONF_NEWS_DAYS: 30.0, CONF_MAX_ITEMS: 1.0}
+        )
+        if step == "user":
+            result = await manager.async_configure(result["flow_id"], {})
+            saved = result["options"]
+        else:
+            saved = mock_config_entry.options
+    assert saved[CONF_NEWS_DAYS] == 30
+    assert saved[CONF_MAX_ITEMS] == 1
+    assert isinstance(saved[CONF_NEWS_DAYS], int)
+    assert isinstance(saved[CONF_MAX_ITEMS], int)
+
+
 class TestUserStep:
     """Test user step of config flow."""
 
@@ -44,6 +119,7 @@ class TestUserStep:
 
         assert result["type"] == FlowResultType.FORM
         assert result["step_id"] == "user"
+        await _check_controls(hass, result["data_schema"])
 
     async def test_user_step_creates_entry(self, hass: HomeAssistant) -> None:
         """Test user step creates config entry with valid input."""
@@ -186,8 +262,18 @@ class TestOptionsFlow:
     async def test_options_flow_shows_form(
         self, hass: HomeAssistant, mock_config_entry: MockConfigEntry
     ) -> None:
-        """Test options flow shows form with current values."""
+        """Check the current choices survive a round trip through the form."""
         mock_config_entry.add_to_hass(hass)
+        original = {
+            **mock_config_entry.options,
+            CONF_LANGUAGE: "en-US",
+            CONF_SEVERITY_MIN: "Extreme",
+            CONF_API_ENV: API_ENV_TEST,
+            CONF_NEWS_DAYS: 1,
+            CONF_MAX_ITEMS: 50,
+            CONF_ACTIVE_ONLY: True,
+        }
+        hass.config_entries.async_update_entry(mock_config_entry, options=original)
 
         result = await hass.config_entries.options.async_init(
             mock_config_entry.entry_id
@@ -195,6 +281,9 @@ class TestOptionsFlow:
 
         assert result["type"] == FlowResultType.FORM
         assert result["step_id"] == "init"
+        await _check_controls(hass, result["data_schema"])
+        await hass.config_entries.options.async_configure(result["flow_id"], {})
+        assert mock_config_entry.options == original
 
     async def test_options_flow_saves_options(
         self, hass: HomeAssistant, mock_config_entry: MockConfigEntry
@@ -298,6 +387,7 @@ class TestReconfigureStep:
 
         assert result["type"] == FlowResultType.FORM
         assert result["step_id"] == "reconfigure"
+        await _check_controls(hass, result["data_schema"])
 
     async def test_reconfigure_updates_entry(
         self, hass: HomeAssistant, mock_config_entry: MockConfigEntry

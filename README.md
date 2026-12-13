@@ -101,6 +101,20 @@ max_items: 10
 
 The source chips switch the visible feed without changing the integration filters. Card-level source, severity, and area filters are available in the editor. When content is grouped by source, groups are shown in priority order: **VMA, News, Notices**. Leaving the icon override blank uses a source-specific icon.
 
+### What the card looks like
+
+These screenshots use fictional data. The first shows all three sources with details expanded. The second shows the same card on a phone after selecting **VMA**.
+
+![Demo card with one VMA exercise, one news article and one notice](docs/images/card-sources.png)
+
+![Mobile demo card with only the VMA exercise visible](docs/images/card-vma-mobile.png)
+
+### Choose what appears
+
+- **At setup**, choose the municipality or county that supplies your sensors. For example, Lund selects local VMA messages and county-level content for Skåne. A minimum VMA severity of **Severe** includes **Severe** and **Extreme** in the sensors. The test feed replaces live VMA messages and can trigger automations.
+- **On the card**, leave a filter empty to include all values. The area filter matches part of the area text already in the sensors, so entering `Lund` can hide items labelled only `Skåne`. News and notices use **Unknown** for severity. Include it when filtering if you want to keep those sources visible.
+- **Under Fields and order**, use the switches to choose which fields appear. Move a field below the **Details** line to put it in the expandable part of each item.
+
 Consecutive items have a consistent 8-pixel gap, including items inside the same group. Advanced themes or card styling can override this through the `--kris-alert-item-gap` CSS variable.
 
 If automatic resource setup is unavailable, add `/local/krisinformation-alert-card.js` manually as a JavaScript module.

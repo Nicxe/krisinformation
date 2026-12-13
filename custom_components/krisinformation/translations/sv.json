@@ -11,43 +11,50 @@
         "data": {
           "name": "Namn",
           "municipality": "Kommun eller län",
-          "language": "Språk",
+          "language": "Språk för innehållet",
           "active_only": "Visa endast aktiva meddelanden",
-          "include_update_cancel": "Visa Update/Cancel i sensorer",
-          "severity_min": "Lägsta allvarlighetsgrad",
-          "api_environment": "API-miljö för VMA",
+          "include_update_cancel": "Visa uppdateringar och avlysningar av VMA i sensorerna",
+          "severity_min": "Lägsta allvarlighetsgrad för VMA",
+          "api_environment": "VMA-flöde",
           "include_news": "Ta med nyheter",
           "include_notices": "Ta med notiser",
           "include_smhi_weather_warnings": "Ta med SMHI:s vädervarningar bland notiser",
           "news_days": "Antal dagar med nyheter",
-          "max_items": "Maximalt antal poster per innehållskälla",
+          "max_items": "Maxantal poster per nyhets- eller notissensor",
           "include_national": "Ta med nationellt innehåll",
           "include_unlocated": "Ta med innehåll utan geografisk märkning"
         },
         "data_description": {
+          "municipality": "VMA gäller det valda området. Väljer du en kommun får du nyheter och notiser för hela länet.",
+          "include_update_cancel": "Uppdateringar och avlysningar kan utlösa automationer även om de är dolda.",
+          "severity_min": "Väljer du Allvarlig visas både Allvarlig och Extrem. Filtret gäller bara sensorerna.",
+          "api_environment": "Testflödet ersätter ordinarie VMA och kan utlösa automationer. Nyheter och notiser påverkas inte.",
           "include_smhi_weather_warnings": "Stäng av om du använder SMHI Alerts och vill undvika dubbla vädervarningar."
         }
-      }
-      ,
+      },
       "reconfigure": {
         "title": "Krisinformation",
         "description": "Konfigurera Krisinformation-integrationen",
         "data": {
           "name": "Namn",
           "municipality": "Kommun eller län",
-          "language": "Språk",
-          "include_update_cancel": "Visa Update/Cancel i sensorer",
-          "severity_min": "Lägsta allvarlighetsgrad",
-          "api_environment": "API-miljö för VMA",
+          "language": "Språk för innehållet",
+          "include_update_cancel": "Visa uppdateringar och avlysningar av VMA i sensorerna",
+          "severity_min": "Lägsta allvarlighetsgrad för VMA",
+          "api_environment": "VMA-flöde",
           "include_news": "Ta med nyheter",
           "include_notices": "Ta med notiser",
           "include_smhi_weather_warnings": "Ta med SMHI:s vädervarningar bland notiser",
           "news_days": "Antal dagar med nyheter",
-          "max_items": "Maximalt antal poster per innehållskälla",
+          "max_items": "Maxantal poster per nyhets- eller notissensor",
           "include_national": "Ta med nationellt innehåll",
           "include_unlocated": "Ta med innehåll utan geografisk märkning"
         },
         "data_description": {
+          "municipality": "VMA gäller det valda området. Väljer du en kommun får du nyheter och notiser för hela länet.",
+          "include_update_cancel": "Uppdateringar och avlysningar kan utlösa automationer även om de är dolda.",
+          "severity_min": "Väljer du Allvarlig visas både Allvarlig och Extrem. Filtret gäller bara sensorerna.",
+          "api_environment": "Testflödet ersätter ordinarie VMA och kan utlösa automationer. Nyheter och notiser påverkas inte.",
           "include_smhi_weather_warnings": "Stäng av om du använder SMHI Alerts och vill undvika dubbla vädervarningar."
         }
       },
@@ -55,6 +62,9 @@
         "title": "Krisinformation",
         "description": "Installationen är klar. Klicka på skicka för att slutföra. Efter installationen, ladda om webbläsarsidan en gång så att dashboard-kortet blir tillgängligt direkt."
       }
+    },
+    "error": {
+      "whole_number": "Ange ett heltal."
     }
   },
   "options": {
@@ -63,23 +73,29 @@
         "title": "Krisinformation alternativ",
         "description": "Konfigurera VMA, nyheter, notiser och geografisk innehållsfiltrering.",
         "data": {
-          "language": "Språk",
+          "language": "Språk för innehållet",
           "active_only": "Visa endast aktiva meddelanden",
-          "include_update_cancel": "Visa Update/Cancel i sensorer",
-          "severity_min": "Lägsta allvarlighetsgrad",
-          "api_environment": "API-miljö för VMA",
+          "include_update_cancel": "Visa uppdateringar och avlysningar av VMA i sensorerna",
+          "severity_min": "Lägsta allvarlighetsgrad för VMA",
+          "api_environment": "VMA-flöde",
           "include_news": "Ta med nyheter",
           "include_notices": "Ta med notiser",
           "include_smhi_weather_warnings": "Ta med SMHI:s vädervarningar bland notiser",
           "news_days": "Antal dagar med nyheter",
-          "max_items": "Maximalt antal poster per innehållskälla",
+          "max_items": "Maxantal poster per nyhets- eller notissensor",
           "include_national": "Ta med nationellt innehåll",
           "include_unlocated": "Ta med innehåll utan geografisk märkning"
         },
         "data_description": {
+          "include_update_cancel": "Uppdateringar och avlysningar kan utlösa automationer även om de är dolda.",
+          "severity_min": "Väljer du Allvarlig visas både Allvarlig och Extrem. Filtret gäller bara sensorerna.",
+          "api_environment": "Testflödet ersätter ordinarie VMA och kan utlösa automationer. Nyheter och notiser påverkas inte.",
           "include_smhi_weather_warnings": "Stäng av om du använder SMHI Alerts och vill undvika dubbla vädervarningar."
         }
       }
+    },
+    "error": {
+      "whole_number": "Ange ett heltal."
     }
   },
   "entity": {
@@ -92,6 +108,28 @@
       },
       "notices": {
         "name": "Notiser"
+      }
+    }
+  },
+  "selector": {
+    "language": {
+      "options": {
+        "sv-se": "Svenska",
+        "en-us": "Engelska"
+      }
+    },
+    "severity_min": {
+      "options": {
+        "minor": "Lindrig",
+        "moderate": "Måttlig",
+        "severe": "Allvarlig",
+        "extreme": "Extrem"
+      }
+    },
+    "api_environment": {
+      "options": {
+        "production": "Ordinarie",
+        "test": "Test"
       }
     }
   }

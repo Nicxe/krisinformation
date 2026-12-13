@@ -9,6 +9,7 @@ from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
+from homeassistant.helpers import selector
 
 from .const import (
     API_ENV_PRODUCTION,
@@ -38,7 +39,12 @@ from .const import (
     MUNICIPALITY_OPTIONS,
     NEWS_DEFAULT_DAYS,
     SEVERITY_MIN_DEFAULT,
+    SEVERITY_ORDER,
 )
+
+# Translated selector keys are lowercase. Keep the original API values in entries.
+_LANGUAGES = {"sv-se": "sv-SE", "en-us": "en-US"}
+_SEVERITIES = {level.lower(): level for level in SEVERITY_ORDER}
 
 _OPTION_DEFAULTS: dict[str, Any] = {
     CONF_LANGUAGE: LANGUAGE_DEFAULT,
@@ -62,21 +68,44 @@ def _option_value(entry: ConfigEntry, key: str) -> Any:
     return entry.data.get(key, _OPTION_DEFAULTS[key])
 
 
+def _dropdown(key: str, values: list[str]) -> vol.All:
+    """Offer translated choices and accept the original mixed-case values."""
+    return vol.All(
+        vol.Lower,
+        selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=values,
+                mode=selector.SelectSelectorMode.DROPDOWN,
+                translation_key=key,
+            )
+        ),
+    )
+
+
+def _number_box(maximum: int) -> selector.NumberSelector:
+    """Keep the current value visible even when the field is not focused."""
+    return selector.NumberSelector(
+        selector.NumberSelectorConfig(
+            min=1, max=maximum, step=1, mode=selector.NumberSelectorMode.BOX
+        )
+    )
+
+
 def _options_schema(defaults: dict[str, Any]) -> dict[vol.Marker, Any]:
     """Return the shared source and filter options schema."""
     return {
-        vol.Optional(CONF_LANGUAGE, default=defaults[CONF_LANGUAGE]): vol.In(
-            ["sv-SE", "en-US"]
+        vol.Optional(CONF_LANGUAGE, default=defaults[CONF_LANGUAGE].lower()): _dropdown(
+            CONF_LANGUAGE, list(_LANGUAGES)
         ),
         vol.Optional(
             CONF_INCLUDE_UPDATE_CANCEL,
             default=defaults[CONF_INCLUDE_UPDATE_CANCEL],
         ): bool,
-        vol.Optional(CONF_SEVERITY_MIN, default=defaults[CONF_SEVERITY_MIN]): vol.In(
-            ["Minor", "Moderate", "Severe", "Extreme"]
-        ),
-        vol.Optional(CONF_API_ENV, default=defaults[CONF_API_ENV]): vol.In(
-            [API_ENV_PRODUCTION, API_ENV_TEST]
+        vol.Optional(
+            CONF_SEVERITY_MIN, default=defaults[CONF_SEVERITY_MIN].lower()
+        ): _dropdown(CONF_SEVERITY_MIN, list(_SEVERITIES)),
+        vol.Optional(CONF_API_ENV, default=defaults[CONF_API_ENV]): _dropdown(
+            CONF_API_ENV, [API_ENV_PRODUCTION, API_ENV_TEST]
         ),
         vol.Optional(CONF_INCLUDE_NEWS, default=defaults[CONF_INCLUDE_NEWS]): bool,
         vol.Optional(
@@ -86,12 +115,8 @@ def _options_schema(defaults: dict[str, Any]) -> dict[vol.Marker, Any]:
             CONF_INCLUDE_SMHI_WEATHER_WARNINGS,
             default=defaults[CONF_INCLUDE_SMHI_WEATHER_WARNINGS],
         ): bool,
-        vol.Optional(CONF_NEWS_DAYS, default=defaults[CONF_NEWS_DAYS]): vol.All(
-            vol.Coerce(int), vol.Range(min=1, max=30)
-        ),
-        vol.Optional(CONF_MAX_ITEMS, default=defaults[CONF_MAX_ITEMS]): vol.All(
-            vol.Coerce(int), vol.Range(min=1, max=50)
-        ),
+        vol.Optional(CONF_NEWS_DAYS, default=defaults[CONF_NEWS_DAYS]): _number_box(30),
+        vol.Optional(CONF_MAX_ITEMS, default=defaults[CONF_MAX_ITEMS]): _number_box(50),
         vol.Optional(
             CONF_INCLUDE_NATIONAL, default=defaults[CONF_INCLUDE_NATIONAL]
         ): bool,
@@ -112,30 +137,55 @@ DATA_SCHEMA = vol.Schema(
 )
 
 
-def _split_input(user_input: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Split connection identity from optional behavior settings."""
-    data = {
+def _entry_data(user_input: dict[str, Any]) -> dict[str, str]:
+    """Keep the entry identity separate from its optional settings."""
+    return {
         CONF_NAME: user_input.get(CONF_NAME, "Krisinformation"),
         CONF_MUNICIPALITY: user_input[CONF_MUNICIPALITY],
     }
-    options = {
-        key: user_input.get(key, default) for key, default in _OPTION_DEFAULTS.items()
+
+
+def _parse_options(
+    user_input: dict[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Validate the submitted limits and restore the stored types and spelling."""
+    if user_input is None:
+        return {}, {}
+
+    # Number selectors return floats even with a step of one.
+    errors = {
+        key: "whole_number"
+        for key in (CONF_NEWS_DAYS, CONF_MAX_ITEMS)
+        if not user_input[key].is_integer()
     }
-    return data, options
+    if errors:
+        return {}, errors
+
+    options = {key: user_input[key] for key in _OPTION_DEFAULTS}
+    options[CONF_LANGUAGE] = _LANGUAGES[user_input[CONF_LANGUAGE]]
+    options[CONF_SEVERITY_MIN] = _SEVERITIES[user_input[CONF_SEVERITY_MIN]]
+    options[CONF_NEWS_DAYS] = int(user_input[CONF_NEWS_DAYS])
+    options[CONF_MAX_ITEMS] = int(user_input[CONF_MAX_ITEMS])
+    return options, {}
 
 
 class OptionsFlowHandler(config_entries.OptionsFlow):
     """Handle source and filter options."""
 
     async def async_step_init(self, user_input=None):
-        if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+        options, errors = _parse_options(user_input)
+        if user_input is not None and not errors:
+            return self.async_create_entry(
+                title="", data={**self.config_entry.options, **options}
+            )
 
         defaults = {
             key: _option_value(self.config_entry, key) for key in _OPTION_DEFAULTS
         }
         return self.async_show_form(
-            step_id="init", data_schema=vol.Schema(_options_schema(defaults))
+            step_id="init",
+            data_schema=vol.Schema(_options_schema(defaults)),
+            errors=errors,
         )
 
 
@@ -181,14 +231,17 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(title=title, data=data, options=options)
 
     async def async_step_user(self, user_input=None):
-        if user_input is not None:
-            data, options = _split_input(user_input)
+        options, errors = _parse_options(user_input)
+        if user_input is not None and not errors:
+            data = _entry_data(user_input)
             title = f"{data[CONF_NAME]} ({data[CONF_MUNICIPALITY]})"
             return self._show_reload_notice_step(
                 title=title, data=data, options=options
             )
 
-        return self.async_show_form(step_id="user", data_schema=DATA_SCHEMA)
+        return self.async_show_form(
+            step_id="user", data_schema=DATA_SCHEMA, errors=errors
+        )
 
     async def async_step_reconfigure(self, user_input=None):
         entry = getattr(self, "reconfigure_entry", None)
@@ -213,16 +266,18 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             }
         )
 
-        if user_input is not None:
-            new_data, new_options = _split_input(user_input)
+        new_options, errors = _parse_options(user_input)
+        if user_input is not None and not errors:
             return self.async_update_reload_and_abort(
                 entry,
-                data=new_data,
+                data=_entry_data(user_input),
                 options={**entry.options, **new_options},
                 reason="reconfigured",
             )
 
-        return self.async_show_form(step_id="reconfigure", data_schema=schema)
+        return self.async_show_form(
+            step_id="reconfigure", data_schema=schema, errors=errors
+        )
 
     @staticmethod
     @callback
