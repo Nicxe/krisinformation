@@ -763,7 +763,53 @@ class KrisinformationAlertCard extends LitElement {
         { hour: '2-digit', minute: '2-digit' },
       );
     }
-    return date.toLocaleString(locale);
+    if (!this.hass?.locale) return date.toLocaleString(locale);
+    const key = this._dateProfileKey();
+    if (this._dateFormatters?.key !== key) {
+      const profile = this.hass.locale;
+      const language = profile.language || locale;
+      const timeZone = profile.time_zone === 'server' ? this.hass.config?.time_zone : undefined;
+      const order = { YMD: ['year', 'month', 'day'], DMY: ['day', 'month', 'year'], MDY: ['month', 'day', 'year'] };
+      const dateLocale = profile.date_format === 'system' ? undefined : language;
+      const timeLocale = profile.time_format === 'system' ? undefined : language;
+      const hourCycle = { '12': 'h12', '24': 'h23' }[profile.time_format]
+        || (new Intl.DateTimeFormat(timeLocale, { hour: 'numeric' }).resolvedOptions().hour12 ? 'h12' : 'h23');
+      this._dateFormatters = {
+        key,
+        order: order[profile.date_format],
+        day: new Intl.DateTimeFormat(dateLocale, {
+          timeZone, year: 'numeric', month: 'numeric', day: 'numeric',
+        }),
+        time: new Intl.DateTimeFormat(language, {
+          timeZone, hourCycle, hour: hourCycle === 'h12' ? 'numeric' : '2-digit',
+          minute: '2-digit', second: '2-digit',
+        }),
+      };
+    }
+
+    const { day, time, order } = this._dateFormatters;
+    let dateText;
+    if (order) {
+      // Match HA's numeric date order while keeping the language's separators.
+      const parts = day.formatToParts(date);
+      const fields = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+      const separator = parts.find((part) => part.type === 'literal')?.value || '';
+      const suffix = parts.at(-1);
+      dateText = order.map((field) => fields[field]).join(separator);
+      if (suffix.type === 'literal' && !(this.hass.locale.language === 'bg' && order[0] === 'year')) {
+        dateText += suffix.value;
+      }
+    } else {
+      dateText = day.format(date);
+    }
+    return `${dateText}, ${time.format(date)}`;
+  }
+
+  _dateProfileKey() {
+    const { language, date_format, time_format, time_zone } = this.hass?.locale || {};
+    return JSON.stringify([
+      this.hass?.language, language, date_format, time_format, time_zone, this.hass?.config?.time_zone,
+    ]);
   }
 
   _formatDateParts(date, locale, dateOptions, timeOptions) {
@@ -808,7 +854,7 @@ class KrisinformationAlertCard extends LitElement {
     if (changed.has('config')) return true;
     if (changed.has('hass')) {
       const alerts = this._alerts();
-      const key = JSON.stringify(
+      const key = this._dateProfileKey() + JSON.stringify(
         alerts?.map((m) => [
           m.severity,
           m.area || m.areas,
