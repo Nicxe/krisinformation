@@ -130,6 +130,19 @@ editor.hass = { ...card.hass, language: 'sv-SE' };
 assert.match(editor._computeHelper({ name: 'filter_areas' }), /kortet/);
 assert.equal(editor._labelForMeta('area'), 'Område');
 assert.equal(editor._computeLabel({ name: 'news_entity' }), 'Nyhetssensor');
+// The switch's internal input gets its accessible name from the default slot.
+const switchLabels = (part) => {
+  if (Array.isArray(part)) return part.flatMap(switchLabels);
+  if (!part?.strings) return [];
+  if (part.strings[0].includes('<ha-switch')) {
+    const labelIndex = part.strings.findIndex((s) => s.includes('<span'));
+    return [part.values[labelIndex]];
+  }
+  return part.values.flatMap(switchLabels);
+};
+assert.deepEqual(switchLabels(editor.render()), [
+  'Område', 'Typ', 'Allvarlighetsgrad', 'Skickat / uppdaterat', 'Text',
+]);
 editor._valueChanged({ detail: { value: { filter_areas: ' Göteborg, , Stockholm ' } } });
 assert.deepEqual(editor._config.filter_areas, ['Göteborg', 'Stockholm']);
 assert.deepEqual(feed(), ['vma']);

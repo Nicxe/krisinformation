@@ -1143,7 +1143,16 @@ class KrisinformationAlertCardEditor extends LitElement {
     .meta-row button:hover:enabled { background: var(--secondary-background-color); }
     .meta-row button:focus-visible { outline: 2px solid var(--primary-color); }
     .meta-row button:disabled { color: var(--disabled-text-color); cursor: default; }
-    ha-switch { justify-self: end; }
+    ha-switch { position: relative; justify-self: end; }
+    .switch-label {
+      position: absolute;
+      inset: 0;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
   `;
 
   setConfig(config) {
@@ -1246,7 +1255,7 @@ class KrisinformationAlertCardEditor extends LitElement {
             const label = this._labelForMeta(key);
             return html`
               <div class=${key === 'divider' ? 'meta-row divider' : 'meta-row'}>
-                <span>${label}</span>
+                <span aria-hidden=${key !== 'divider'}>${label}</span>
                 <button type="button" aria-label="${this._text('up')} · ${label}"
                   ?disabled=${index === 0} @click=${() => this._moveMeta(key, -1)}>
                   <ha-icon icon="mdi:chevron-up" aria-hidden="true"></ha-icon>
@@ -1256,8 +1265,10 @@ class KrisinformationAlertCardEditor extends LitElement {
                   <ha-icon icon="mdi:chevron-down" aria-hidden="true"></ha-icon>
                 </button>
                 ${key !== 'divider' ? html`
-                  <ha-switch aria-label=${label} .checked=${this._isMetaShown(key)}
-                    @change=${(e) => this._toggleMeta(key, e)}></ha-switch>
+                  <ha-switch .checked=${this._isMetaShown(key)}
+                    @change=${(e) => this._toggleMeta(key, e)}>
+                    <span class="switch-label">${label}</span>
+                  </ha-switch>
                 ` : ''}
               </div>`;
           })}
