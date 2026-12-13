@@ -103,6 +103,62 @@ card.setConfig({
 });
 
 const combined = card._alerts();
+// Keep the browser zone different from the server and use distinct day/month values.
+const originalZone = process.env.TZ;
+process.env.TZ = 'UTC';
+const dateCard = new Card();
+dateCard.setConfig(card.config);
+const stamp = '2026-11-17T23:37:43Z';
+const profile = { language: 'en-GB', date_format: 'YMD', time_format: '24', time_zone: 'server' };
+const changeProfile = (options = {}, serverZone = 'Europe/Stockholm') => {
+  const previous = dateCard.hass;
+  dateCard.hass = {
+    ...card.hass,
+    locale: { ...profile, ...options },
+    config: { time_zone: serverZone },
+  };
+  return dateCard.shouldUpdate(new Map([['hass', previous]]));
+};
+assert.ok(changeProfile());
+assert.match(dateCard._fmtTs(stamp), /^2026\/11\/18.*00:37:43$/);
+assert.equal(changeProfile(), false, 'unrelated HA updates skip rendering');
+for (const item of dateCard._alerts()) {
+  assert.match(dateCard._fmtTs(item.sent), /^2026\/08\/21/, item.source_type);
+}
+assert.ok(changeProfile({ date_format: 'MDY' }));
+assert.match(dateCard._fmtTs(stamp), /^11\/18\/2026/);
+assert.ok(changeProfile({ date_format: 'DMY' }));
+assert.match(dateCard._fmtTs(stamp), /^18\/11\/2026/);
+assert.ok(changeProfile({ date_format: 'language' }));
+assert.match(dateCard._fmtTs(stamp), /^18\/11\/2026/);
+assert.ok(changeProfile({ date_format: 'system', time_format: 'system' }));
+assert.ok(dateCard._fmtTs(stamp).startsWith(new Date(stamp).toLocaleDateString(undefined, {
+  timeZone: 'Europe/Stockholm',
+})));
+assert.ok(changeProfile({ language: 'sv-SE' }));
+assert.match(dateCard._fmtTs(stamp), /^2026-11-18.*00:37:43$/);
+assert.ok(changeProfile({ time_zone: 'local' }));
+assert.match(dateCard._fmtTs(stamp), /^2026\/11\/17.*23:37:43$/);
+assert.ok(changeProfile({ time_zone: 'local', time_format: '12' }));
+assert.match(dateCard._fmtTs(stamp), /11:37:43\s*pm/i);
+assert.ok(changeProfile());
+assert.ok(changeProfile({}, 'America/New_York'));
+assert.match(dateCard._fmtTs(stamp), /^2026\/11\/17.*18:37:43$/);
+assert.equal(dateCard._fmtTs('bad timestamp'), 'bad timestamp');
+assert.equal(dateCard._fmtTs(null), '');
+dateCard.hass = { ...card.hass, language: 'en-GB' };
+assert.equal(dateCard._fmtTs(stamp), new Date(stamp).toLocaleString('en-GB'));
+for (const [format, expected] of [
+  ['weekday_time', 'Tuesday 23:37'],
+  ['day_month_time', '17 November 23:37'],
+  ['day_month_time_year', '17 November 2026 23:37'],
+]) {
+  dateCard.setConfig({ ...card.config, date_format: format });
+  assert.equal(dateCard._fmtTs(stamp), expected);
+}
+if (originalZone === undefined) delete process.env.TZ;
+else process.env.TZ = originalZone;
+
 assert.deepEqual(combined.map((item) => item.source_type), ['vma', 'news', 'notices']);
 assert.equal(combined[1].area, 'Västra Götalands län');
 assert.match(combined[1].details, /\[Read more\]\(https:\/\/example.com\/source\)/);
