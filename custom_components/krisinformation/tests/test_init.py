@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from typing import Any
 from unittest.mock import MagicMock, patch
-import re
 
 import pytest
 from aiohttp import ClientError
-from aioresponses import aioresponses
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.test_util.aiohttp import (
+    AiohttpClientMocker,
+    AiohttpClientMockResponse,
+)
 
 from custom_components.krisinformation.const import (
     DOMAIN,
@@ -109,14 +112,11 @@ class TestCoordinatorSetup:
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
-        mock_aiohttp: aioresponses,
+        aioclient_mock: AiohttpClientMocker,
         empty_response: dict[str, Any],
     ) -> None:
         """Test successful setup creates coordinator."""
-        mock_aiohttp.get(
-            re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"),
-            payload=empty_response,
-        )
+        aioclient_mock.get(PRODUCTION_BASE_URL, json=empty_response)
 
         mock_config_entry.add_to_hass(hass)
 
@@ -137,14 +137,11 @@ class TestCoordinatorSetup:
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
-        mock_aiohttp: aioresponses,
+        aioclient_mock: AiohttpClientMocker,
         empty_response: dict[str, Any],
     ) -> None:
         """Test unload releases runtime data."""
-        mock_aiohttp.get(
-            re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"),
-            payload=empty_response,
-        )
+        aioclient_mock.get(PRODUCTION_BASE_URL, json=empty_response)
 
         mock_config_entry.add_to_hass(hass)
 
@@ -160,7 +157,7 @@ class TestCoordinatorSetup:
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
-        mock_aiohttp: aioresponses,
+        aioclient_mock: AiohttpClientMocker,
         empty_response: dict[str, Any],
     ) -> None:
         """Test existing entity IDs and devices survive stable-ID migration."""
@@ -183,10 +180,7 @@ class TestCoordinatorSetup:
             suggested_object_id="krisinformation_stockholm",
         )
         original_entity_id = legacy_entity.entity_id
-        mock_aiohttp.get(
-            re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"),
-            payload=empty_response,
-        )
+        aioclient_mock.get(PRODUCTION_BASE_URL, json=empty_response)
 
         await hass.config_entries.async_setup(mock_config_entry.entry_id)
         await hass.async_block_till_done()
@@ -402,22 +396,12 @@ class TestRateLimiting:
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
-        mock_aiohttp: aioresponses,
+        aioclient_mock: AiohttpClientMocker,
         empty_response: dict[str, Any],
     ) -> None:
         """Test 429 response increases the update interval."""
         # First request succeeds
-        mock_aiohttp.get(
-            re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"),
-            payload=empty_response,
-        )
-        # Second request rate limited
-        mock_aiohttp.get(
-            re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"),
-            status=429,
-            headers={"Retry-After": "600"},
-        )
-
+        aioclient_mock.get(PRODUCTION_BASE_URL, json=empty_response)
         mock_config_entry.add_to_hass(hass)
 
         await hass.config_entries.async_setup(mock_config_entry.entry_id)
@@ -425,6 +409,14 @@ class TestRateLimiting:
         coordinator = mock_config_entry.runtime_data.vma_coordinator
 
         original_interval = coordinator.update_interval
+
+        aioclient_mock.clear_requests()
+        # Second request rate limited
+        aioclient_mock.get(
+            PRODUCTION_BASE_URL,
+            status=429,
+            headers={"Retry-After": "600"},
+        )
 
         await coordinator.async_refresh()
 
@@ -436,27 +428,20 @@ class TestRateLimiting:
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
-        mock_aiohttp: aioresponses,
+        aioclient_mock: AiohttpClientMocker,
         empty_response: dict[str, Any],
     ) -> None:
         """Test 429 response caps interval at 900 seconds."""
         # First request succeeds
-        mock_aiohttp.get(
-            re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"),
-            payload=empty_response,
-        )
-        # Multiple 429 responses to test cap
-        for _ in range(10):
-            mock_aiohttp.get(
-                re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"),
-                status=429,
-            )
-
+        aioclient_mock.get(PRODUCTION_BASE_URL, json=empty_response)
         mock_config_entry.add_to_hass(hass)
 
         await hass.config_entries.async_setup(mock_config_entry.entry_id)
         await hass.async_block_till_done()
         coordinator = mock_config_entry.runtime_data.vma_coordinator
+
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(PRODUCTION_BASE_URL, status=429)
 
         # Trigger multiple 429s
         for _ in range(5):
@@ -473,13 +458,13 @@ class TestPolling:
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
-        mock_aiohttp: aioresponses,
+        aioclient_mock: AiohttpClientMocker,
         empty_response: dict[str, Any],
     ) -> None:
         """Test the integration controls polling rather than response cache headers."""
-        mock_aiohttp.get(
-            re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"),
-            payload=empty_response,
+        aioclient_mock.get(
+            PRODUCTION_BASE_URL,
+            json=empty_response,
             headers={"Cache-Control": "public,max-age=5"},
         )
         mock_config_entry.add_to_hass(hass)
@@ -703,17 +688,46 @@ class TestFiltering:
 class TestErrorHandling:
     """Test error handling."""
 
+    async def test_vma_timeout_raises_update_failed(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        aioclient_mock: AiohttpClientMocker,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A stalled VMA request must fail the update instead of clearing alerts."""
+        from homeassistant.helpers.aiohttp_client import async_get_clientsession
+        from custom_components.krisinformation import (
+            KrisinformationDataUpdateCoordinator,
+        )
+
+        async def delayed_vma(method, url, data):
+            await asyncio.sleep(0)
+            return AiohttpClientMockResponse(method, url, json={"alerts": []})
+
+        monkeypatch.setattr(
+            "custom_components.krisinformation.DEFAULT_TIMEOUT_SECONDS", 0
+        )
+        aioclient_mock.get(PRODUCTION_BASE_URL, side_effect=delayed_vma)
+        mock_config_entry.add_to_hass(hass)
+        coordinator = KrisinformationDataUpdateCoordinator(
+            hass,
+            async_get_clientsession(hass),
+            mock_config_entry,
+            timedelta(seconds=60),
+        )
+
+        with pytest.raises(UpdateFailed, match="timed out"):
+            await coordinator._async_update_data()
+
     async def test_client_error_raises_update_failed(
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
-        mock_aiohttp: aioresponses,
+        aioclient_mock: AiohttpClientMocker,
     ) -> None:
         """Test ClientError raises UpdateFailed."""
-        mock_aiohttp.get(
-            re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"),
-            exception=ClientError("Connection failed"),
-        )
+        aioclient_mock.get(PRODUCTION_BASE_URL, exc=ClientError("Connection failed"))
 
         mock_config_entry.add_to_hass(hass)
 
@@ -734,13 +748,10 @@ class TestErrorHandling:
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
-        mock_aiohttp: aioresponses,
+        aioclient_mock: AiohttpClientMocker,
     ) -> None:
         """Test 500 server error raises UpdateFailed."""
-        mock_aiohttp.get(
-            re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"),
-            status=500,
-        )
+        aioclient_mock.get(PRODUCTION_BASE_URL, status=500)
 
         mock_config_entry.add_to_hass(hass)
 
@@ -765,14 +776,11 @@ class TestEvents:
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
-        mock_aiohttp: aioresponses,
+        aioclient_mock: AiohttpClientMocker,
         single_alert_response: dict[str, Any],
     ) -> None:
         """Test existing alerts are not announced again during startup."""
-        mock_aiohttp.get(
-            re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"),
-            payload=single_alert_response,
-        )
+        aioclient_mock.get(PRODUCTION_BASE_URL, json=single_alert_response)
 
         events = []
 

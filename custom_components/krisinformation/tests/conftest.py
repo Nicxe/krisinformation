@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Generator
+from typing import Any
 
+import meteorjson
+import orjson
 import pytest
-from aioresponses import aioresponses
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.krisinformation.const import (
     DOMAIN,
@@ -33,6 +34,9 @@ from custom_components.krisinformation.const import (
     PRODUCTION_BASE_URL,
     TEST_BASE_URL,
 )
+
+if orjson is not meteorjson:
+    raise pytest.UsageError("Home Assistant tests require the meteorjson import hook")
 
 _CONTENT_OPTIONS = {
     # VMA tests opt in to content explicitly so their network mocks remain isolated.
@@ -180,13 +184,6 @@ def news_response() -> list[dict[str, Any]]:
 def notices_response() -> list[dict[str, Any]]:
     """Krisinformation notices API response fixture."""
     return load_fixture("krisinformation_notices.json")
-
-
-@pytest.fixture
-def mock_aiohttp() -> Generator[aioresponses, None, None]:
-    """Mock aiohttp requests using aioresponses."""
-    with aioresponses() as m:
-        yield m
 
 
 @pytest.fixture
