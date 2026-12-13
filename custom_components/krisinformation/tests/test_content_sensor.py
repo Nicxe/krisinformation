@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 from copy import deepcopy
-import re
 from typing import Any
 
-from aioresponses import aioresponses
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
@@ -30,7 +28,8 @@ from custom_components.krisinformation.sensor import (
     KrisinformationNoticesSensor,
 )
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 
 def _content_entry(
@@ -59,35 +58,24 @@ def _content_entry(
 
 
 def _mock_sources(
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
     empty_response: dict[str, Any],
     news_response: list[dict[str, Any]],
     notices_response: list[dict[str, Any]],
     *,
     news_status: int = 200,
 ) -> None:
-    mock_aiohttp.get(
-        re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"), payload=empty_response
-    )
+    aioclient_mock.get(PRODUCTION_BASE_URL, json=empty_response)
     if news_status == 200:
-        mock_aiohttp.get(
-            re.compile(rf"^{re.escape(KRISINFORMATION_NEWS_URL)}.*"),
-            payload=news_response,
-        )
+        aioclient_mock.get(KRISINFORMATION_NEWS_URL, json=news_response)
     else:
-        mock_aiohttp.get(
-            re.compile(rf"^{re.escape(KRISINFORMATION_NEWS_URL)}.*"),
-            status=news_status,
-        )
-    mock_aiohttp.get(
-        re.compile(rf"^{re.escape(KRISINFORMATION_NOTICES_URL)}.*"),
-        payload=notices_response,
-    )
+        aioclient_mock.get(KRISINFORMATION_NEWS_URL, status=news_status)
+    aioclient_mock.get(KRISINFORMATION_NOTICES_URL, json=notices_response)
 
 
 async def test_content_sensors_expose_bounded_normalized_items(
     hass: HomeAssistant,
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
     empty_response: dict[str, Any],
     news_response: list[dict[str, Any]],
     notices_response: list[dict[str, Any]],
@@ -95,7 +83,7 @@ async def test_content_sensors_expose_bounded_normalized_items(
     """Test content sensors, stable IDs, device grouping, and attributes."""
     entry = _content_entry()
     _mock_sources(
-        mock_aiohttp,
+        aioclient_mock,
         empty_response,
         news_response,
         notices_response,
@@ -150,7 +138,7 @@ async def test_content_sensors_expose_bounded_normalized_items(
 
 async def test_notice_sensor_excludes_smhi_weather_warnings_when_disabled(
     hass: HomeAssistant,
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
     empty_response: dict[str, Any],
     news_response: list[dict[str, Any]],
     notices_response: list[dict[str, Any]],
@@ -160,7 +148,7 @@ async def test_notice_sensor_excludes_smhi_weather_warnings_when_disabled(
     response = deepcopy(notices_response)
     response[0]["Layout"]["Icon"] = "warning_SMHI_class_2"
     _mock_sources(
-        mock_aiohttp,
+        aioclient_mock,
         empty_response,
         news_response,
         response,
@@ -189,7 +177,7 @@ async def test_notice_sensor_excludes_smhi_weather_warnings_when_disabled(
 
 async def test_content_source_failure_does_not_block_vma_or_notices(
     hass: HomeAssistant,
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
     empty_response: dict[str, Any],
     news_response: list[dict[str, Any]],
     notices_response: list[dict[str, Any]],
@@ -197,7 +185,7 @@ async def test_content_source_failure_does_not_block_vma_or_notices(
     """Test independent source availability in the running integration."""
     entry = _content_entry("partial_failure")
     _mock_sources(
-        mock_aiohttp,
+        aioclient_mock,
         empty_response,
         news_response,
         notices_response,
@@ -234,7 +222,7 @@ async def test_content_source_failure_does_not_block_vma_or_notices(
 
 async def test_news_refresh_emits_normalized_new_item_event(
     hass: HomeAssistant,
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
     empty_response: dict[str, Any],
     news_response: list[dict[str, Any]],
     notices_response: list[dict[str, Any]],
@@ -242,7 +230,7 @@ async def test_news_refresh_emits_normalized_new_item_event(
     """Test coordinator refreshes expose new content to automations."""
     entry = _content_entry("news_event")
     _mock_sources(
-        mock_aiohttp,
+        aioclient_mock,
         empty_response,
         news_response,
         notices_response,
@@ -260,10 +248,8 @@ async def test_news_refresh_emits_normalized_new_item_event(
     added["ContentId"] = 102
     added["Updated"] = "2026-08-21T13:00:00+02:00"
     changed_response.append(added)
-    mock_aiohttp.get(
-        re.compile(rf"^{re.escape(KRISINFORMATION_NEWS_URL)}.*"),
-        payload=changed_response,
-    )
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(KRISINFORMATION_NEWS_URL, json=changed_response)
 
     await entry.runtime_data.news_coordinator.async_refresh()
     await hass.async_block_till_done()
@@ -277,13 +263,11 @@ async def test_news_refresh_emits_normalized_new_item_event(
 async def test_disabled_content_sources_do_not_create_entities(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
     empty_response: dict[str, Any],
 ) -> None:
     """Test VMA-only configurations avoid content entities and API polling."""
-    mock_aiohttp.get(
-        re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"), payload=empty_response
-    )
+    aioclient_mock.get(PRODUCTION_BASE_URL, json=empty_response)
     mock_config_entry.add_to_hass(hass)
 
     assert await hass.config_entries.async_setup(mock_config_entry.entry_id)

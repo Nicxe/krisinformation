@@ -1,10 +1,9 @@
 import asyncio
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-import async_timeout
-import re
 from aiohttp import ClientError, ClientResponseError
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
@@ -352,7 +351,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         url, params = self._compose_url_and_params()
         headers = self._build_headers()
         try:
-            async with async_timeout.timeout(DEFAULT_TIMEOUT_SECONDS):
+            async with asyncio.timeout(DEFAULT_TIMEOUT_SECONDS):
                 async with self.session.get(
                     url, params=params, headers=headers
                 ) as response:
