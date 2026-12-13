@@ -243,14 +243,6 @@ class KrisinformationAlertCard extends LitElement {
       padding: 8px var(--kris-alert-outer-padding, 0px);
     }
 
-    /* Editor-only controls */
-    .meta-fields { margin: 12px 0; padding: 0 12px; }
-    .meta-row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 8px; padding: 6px 0; }
-    .meta-name { color: var(--primary-text-color); }
-    .order-actions { display: flex; gap: 6px; }
-    .order-btn { background: var(--secondary-background-color); color: var(--primary-text-color); border: 1px solid var(--divider-color); border-radius: 4px; padding: 2px 6px; cursor: pointer; }
-    .order-btn[disabled] { opacity: 0.4; cursor: default; }
-
     @media (max-width: 480px) {
       .alert { gap: 9px; padding: 11px 10px; }
       .icon { width: 28px; height: 28px; }
@@ -763,7 +755,53 @@ class KrisinformationAlertCard extends LitElement {
         { hour: '2-digit', minute: '2-digit' },
       );
     }
-    return date.toLocaleString(locale);
+    if (!this.hass?.locale) return date.toLocaleString(locale);
+    const key = this._dateProfileKey();
+    if (this._dateFormatters?.key !== key) {
+      const profile = this.hass.locale;
+      const language = profile.language || locale;
+      const timeZone = profile.time_zone === 'server' ? this.hass.config?.time_zone : undefined;
+      const order = { YMD: ['year', 'month', 'day'], DMY: ['day', 'month', 'year'], MDY: ['month', 'day', 'year'] };
+      const dateLocale = profile.date_format === 'system' ? undefined : language;
+      const timeLocale = profile.time_format === 'system' ? undefined : language;
+      const hourCycle = { '12': 'h12', '24': 'h23' }[profile.time_format]
+        || (new Intl.DateTimeFormat(timeLocale, { hour: 'numeric' }).resolvedOptions().hour12 ? 'h12' : 'h23');
+      this._dateFormatters = {
+        key,
+        order: order[profile.date_format],
+        day: new Intl.DateTimeFormat(dateLocale, {
+          timeZone, year: 'numeric', month: 'numeric', day: 'numeric',
+        }),
+        time: new Intl.DateTimeFormat(language, {
+          timeZone, hourCycle, hour: hourCycle === 'h12' ? 'numeric' : '2-digit',
+          minute: '2-digit', second: '2-digit',
+        }),
+      };
+    }
+
+    const { day, time, order } = this._dateFormatters;
+    let dateText;
+    if (order) {
+      // Match HA's numeric date order while keeping the language's separators.
+      const parts = day.formatToParts(date);
+      const fields = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+      const separator = parts.find((part) => part.type === 'literal')?.value || '';
+      const suffix = parts.at(-1);
+      dateText = order.map((field) => fields[field]).join(separator);
+      if (suffix.type === 'literal' && !(this.hass.locale.language === 'bg' && order[0] === 'year')) {
+        dateText += suffix.value;
+      }
+    } else {
+      dateText = day.format(date);
+    }
+    return `${dateText}, ${time.format(date)}`;
+  }
+
+  _dateProfileKey() {
+    const { language, date_format, time_format, time_zone } = this.hass?.locale || {};
+    return JSON.stringify([
+      this.hass?.language, language, date_format, time_format, time_zone, this.hass?.config?.time_zone,
+    ]);
   }
 
   _formatDateParts(date, locale, dateOptions, timeOptions) {
@@ -808,7 +846,7 @@ class KrisinformationAlertCard extends LitElement {
     if (changed.has('config')) return true;
     if (changed.has('hass')) {
       const alerts = this._alerts();
-      const key = JSON.stringify(
+      const key = this._dateProfileKey() + JSON.stringify(
         alerts?.map((m) => [
           m.severity,
           m.area || m.areas,
@@ -1063,6 +1101,64 @@ if (!customElements.get('krisinformation-alert-card')) {
   customElements.define('krisinformation-alert-card', KrisinformationAlertCard);
 }
 
+const editorText = {
+  entity: ['VMA sensor', 'VMA-sensor'],
+  news_entity: ['News sensor', 'Nyhetssensor'],
+  notices_entity: ['Notices sensor', 'Notissensor'],
+  title: ['Title', 'Rubrik'],
+  show_header: ['Show header', 'Visa rubrik'],
+  show_source_filter: ['Show source filter', 'Visa källfilter'],
+  show_icon: ['Show icon', 'Visa ikon'],
+  severity_background: ['Use severity as background color', 'Färga bakgrunden efter allvarlighetsgrad'],
+  icon: ['Custom icon', 'Egen ikon'],
+  icon_color: ['Icon color (CSS)', 'Ikonfärg (CSS)'],
+  max_items: ['Maximum items on the card', 'Maximalt antal poster på kortet'],
+  sort_order: ['Sort order', 'Sortering'],
+  time_desc: ['Newest first', 'Nyaste först'],
+  severity_then_time: ['Severity, then time', 'Allvarlighetsgrad, sedan tid'],
+  type_then_time: ['Type, then time', 'Typ, sedan tid'],
+  date_format: ['Date format', 'Datumformat'],
+  group_by: ['Group by', 'Gruppera efter'],
+  none: ['No grouping', 'Ingen gruppering'],
+  area: ['Area', 'Område'],
+  type: ['Type', 'Typ'],
+  severity: ['Severity', 'Allvarlighetsgrad'],
+  source: ['Source', 'Källa'],
+  filter_severities: ['Severity filter', 'Filtrera efter allvarlighetsgrad'],
+  Minor: ['Minor', 'Lindrig'],
+  Moderate: ['Moderate', 'Måttlig'],
+  Severe: ['Severe', 'Allvarlig'],
+  Extreme: ['Extreme', 'Extrem'],
+  Unknown: ['Unknown', 'Okänd'],
+  filter_areas: ['Area filter', 'Filtrera efter område'],
+  filter_sources: ['Sources to include', 'Källor att visa'],
+  vma: ['VMA', 'VMA'],
+  news: ['News', 'Nyheter'],
+  notices: ['Notices', 'Notiser'],
+  collapse_details: ['Collapse details', 'Dölj detaljer från början'],
+  tap_action: ['Tap action', 'Åtgärd vid tryck'],
+  double_tap_action: ['Double tap action', 'Åtgärd vid dubbeltryck'],
+  hold_action: ['Hold action', 'Åtgärd vid långt tryck'],
+  sent: ['Sent / updated', 'Skickat / uppdaterat'],
+  text: ['Text', 'Text'],
+  divider: ['Details', 'Detaljer'],
+  fields: ['Fields and order', 'Fält och ordning'],
+  details_help: ['Fields below the line appear in the details.', 'Fält under linjen visas i detaljerna.'],
+  up: ['Move up', 'Flytta upp'],
+  down: ['Move down', 'Flytta ned'],
+  icon_help: ['Leave blank to use the source icon.', 'Lämna tomt för att använda källans ikon.'],
+  max_items_help: ['Use 0 to show all matching items.', 'Ange 0 för att visa alla matchande poster.'],
+  filter_severities_help: [
+    'Leave empty for all levels. Include Unknown to show news and notices.',
+    'Lämna tomt för alla nivåer. Välj även Okänd för att visa nyheter och notiser.',
+  ],
+  filter_areas_help: [
+    'Match part of an area name on this card only. Separate names with commas. Leave empty for all areas in your sensors.',
+    'Sök på en del av områdets namn på kortet. Separera namn med kommatecken. Lämna tomt för alla områden i sensorerna.',
+  ],
+  filter_sources_help: ['Leave empty for all selected sensors.', 'Lämna tomt för att visa alla valda sensorer.'],
+};
+
 class KrisinformationAlertCardEditor extends LitElement {
   static properties = {
     hass: {},
@@ -1071,18 +1167,37 @@ class KrisinformationAlertCardEditor extends LitElement {
 
   static styles = css`
     .container { padding: 8px 0 0 0; }
-    .meta-fields { margin: 12px 0; padding: 8px 12px; }
-    .meta-fields-title { color: var(--secondary-text-color); margin-bottom: 6px; }
-    .meta-row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 8px; padding: 6px 0; }
-    .meta-name { color: var(--primary-text-color); }
-    .order-actions { display: flex; gap: 6px; }
-    .order-btn { background: var(--secondary-background-color); color: var(--primary-text-color); border: 1px solid var(--divider-color); border-radius: 4px; padding: 2px 6px; cursor: pointer; }
-    .order-btn[disabled] { opacity: 0.4; cursor: default; }
-    .meta-divider-row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; padding: 6px 0; color: var(--secondary-text-color); }
-    .meta-divider {
-      height: 0;
-      border-top: 1px dashed var(--divider-color);
-      margin: 6px 0 0 0;
+    .meta-fields { margin: 16px 0; }
+    .meta-fields h3 { margin: 0; font-size: 1rem; }
+    .meta-fields p { margin: 4px 0 8px; color: var(--secondary-text-color); }
+    .meta-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 44px 44px 52px;
+      align-items: center;
+      min-height: 44px;
+      overflow-wrap: anywhere;
+    }
+    .divider { border-top: 1px dashed var(--divider-color); color: var(--secondary-text-color); }
+    .meta-row button {
+      background: none;
+      color: var(--primary-text-color);
+      cursor: pointer;
+      height: 44px;
+      border: none;
+      border-radius: 50%;
+    }
+    .meta-row button:hover:enabled { background: var(--secondary-background-color); }
+    .meta-row button:focus-visible { outline: 2px solid var(--primary-color); }
+    .meta-row button:disabled { color: var(--disabled-text-color); cursor: default; }
+    ha-switch { position: relative; justify-self: end; }
+    .switch-label {
+      position: absolute;
+      inset: 0;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
     }
   `;
 
@@ -1106,52 +1221,37 @@ class KrisinformationAlertCardEditor extends LitElement {
           { value: 'weekday_time', label: 'Wednesday 13:00' },
           { value: 'day_month_time_year', label: '14 January 2026 13:00' },
         ];
-    const dateFormatLabel = lang.startsWith('sv') ? 'Datumformat' : 'Date format';
-    const schema = [
-      { name: 'entity', label: 'VMA entity', selector: { entity: { domain: 'sensor' } } },
-      { name: 'news_entity', label: 'News entity', selector: { entity: { domain: 'sensor' } } },
-      { name: 'notices_entity', label: 'Notices entity', selector: { entity: { domain: 'sensor' } } },
-      { name: 'title', label: 'Title', selector: { text: {} } },
-      { name: 'show_header', label: 'Show header', selector: { boolean: {} } },
-      { name: 'show_source_filter', label: 'Show source filter', selector: { boolean: {} } },
-      { name: 'show_icon', label: 'Show icon', selector: { boolean: {} } },
-      { name: 'severity_background', label: 'Severity background', selector: { boolean: {} } },
-      { name: 'icon', label: 'Icon override (blank uses source icon)', selector: { text: {} } },
-      { name: 'icon_color', label: 'Icon color (CSS)', selector: { text: {} } },
-      { name: 'max_items', label: 'Max items', selector: { number: { min: 0, mode: 'box' } } },
-      { name: 'sort_order', label: 'Sort order', selector: { select: { mode: 'dropdown', options: [
-        { value: 'time_desc', label: 'Time (newest first)' },
-        { value: 'severity_then_time', label: 'Severity then time' },
-        { value: 'type_then_time', label: 'Type then time' },
-      ] } } },
-      { name: 'date_format', label: dateFormatLabel, selector: { select: { mode: 'dropdown', options: dateFormatOptions } } },
-      { name: 'group_by', label: 'Group by', selector: { select: { mode: 'dropdown', options: [
-        { value: 'none', label: 'No grouping' },
-        { value: 'area', label: 'By area' },
-        { value: 'severity', label: 'By severity' },
-        { value: 'type', label: 'By type' },
-        { value: 'source', label: 'By source' },
-      ] } } },
-      { name: 'filter_severities', label: 'Filter severities', selector: { select: { multiple: true, options: [
-        { value: 'Minor', label: 'Minor' },
-        { value: 'Moderate', label: 'Moderate' },
-        { value: 'Severe', label: 'Severe' },
-        { value: 'Extreme', label: 'Extreme' },
-        { value: 'Unknown', label: 'Unknown' },
-      ] } } },
-      { name: 'filter_areas', label: 'Filter areas (comma-separated)', selector: { text: {} } },
-      { name: 'filter_sources', label: 'Sources to include', selector: { select: { multiple: true, options: [
-        { value: 'vma', label: 'VMA' },
-        { value: 'news', label: 'News' },
-        { value: 'notices', label: 'Notices' },
-      ] } } },
-      { name: 'collapse_details', label: 'Collapse details', selector: { boolean: {} } },
-      // show_details is controlled as a meta toggle (text)
-      // actions (use ui_action selector like in smhi-alert-card)
-      { name: 'tap_action', label: 'Tap action', selector: { ui_action: {} } },
-      { name: 'double_tap_action', label: 'Double tap action', selector: { ui_action: {} } },
-      { name: 'hold_action', label: 'Hold action', selector: { ui_action: {} } },
+    const options = (...values) => values.map((value) => ({ value, label: this._text(value) }));
+    const schemaTop = [
+      { name: 'entity', selector: { entity: { domain: 'sensor' } } },
+      { name: 'news_entity', selector: { entity: { domain: 'sensor' } } },
+      { name: 'notices_entity', selector: { entity: { domain: 'sensor' } } },
+      { name: 'title', selector: { text: {} } },
+      { name: 'show_header', selector: { boolean: {} } },
+      { name: 'show_source_filter', selector: { boolean: {} } },
+      { name: 'show_icon', selector: { boolean: {} } },
+      { name: 'severity_background', selector: { boolean: {} } },
+      { name: 'icon', selector: { text: {} } },
+      { name: 'icon_color', selector: { text: {} } },
+      { name: 'max_items', selector: { number: { min: 0, mode: 'box' } } },
+      { name: 'sort_order', selector: { select: {
+        mode: 'dropdown', options: options('time_desc', 'severity_then_time', 'type_then_time'),
+      } } },
+      { name: 'date_format', selector: { select: { mode: 'dropdown', options: dateFormatOptions } } },
+      { name: 'group_by', selector: { select: {
+        mode: 'dropdown', options: options('none', 'area', 'severity', 'type', 'source'),
+      } } },
+      { name: 'filter_severities', selector: { select: {
+        multiple: true, options: options('Minor', 'Moderate', 'Severe', 'Extreme', 'Unknown'),
+      } } },
+      { name: 'filter_areas', selector: { text: {} } },
+      { name: 'filter_sources', selector: { select: {
+        multiple: true, options: options('vma', 'news', 'notices'),
+      } } },
+      { name: 'collapse_details', selector: { boolean: {} } },
     ];
+    const schemaActions = ['tap_action', 'double_tap_action', 'hold_action']
+      .map((name) => ({ name, selector: { ui_action: {} } }));
 
     const data = {
       entity: this._config.entity || '',
@@ -1182,20 +1282,7 @@ class KrisinformationAlertCardEditor extends LitElement {
       hold_action: this._config.hold_action || {},
     };
 
-    const allowed = ['area','type','severity','sent'];
-    const special = ['divider','text'];
-    const allowedWithSpecial = [...allowed, ...special];
-    const currentOrderRaw = (this._config.meta_order && Array.isArray(this._config.meta_order) && this._config.meta_order.length)
-      ? this._config.meta_order.filter((k) => allowedWithSpecial.includes(k))
-      : ['area','type','severity','sent','divider','text'];
-    // ensure presence
-    let currentOrder = [...currentOrderRaw];
-    if (!currentOrder.includes('divider')) currentOrder.push('divider');
-    if (!currentOrder.includes('text')) currentOrder.push('text');
-    const filledOrder = [...currentOrder, ...allowedWithSpecial.filter((k) => !currentOrder.includes(k))];
-
-    const schemaTop = schema.filter((s) => !['tap_action','double_tap_action','hold_action'].includes(s.name));
-    const schemaActions = schema.filter((s) => ['tap_action','double_tap_action','hold_action'].includes(s.name));
+    const filledOrder = this._metaOrder();
 
     return html`
       <div class="container">
@@ -1203,44 +1290,33 @@ class KrisinformationAlertCardEditor extends LitElement {
           .hass=${this.hass}
           .data=${data}
           .schema=${schemaTop}
+          .computeHelper=${this._computeHelper}
           .computeLabel=${this._computeLabel}
           @value-changed=${this._valueChanged}
         ></ha-form>
         <div class="meta-fields">
+          <h3>${this._text('fields')}</h3>
+          <p>${this._text('details_help')}</p>
           ${filledOrder.map((key, index) => {
-            if (key === 'divider') {
-              return html`
-                <ha-settings-row class="meta-divider-row">
-                  <span slot="heading">— Details —</span>
-                  <div class="order-actions">
-                    <mwc-icon-button @click=${() => this._moveMeta(key, -1)} .disabled=${index === 0} aria-label="Move up">
-                      <ha-icon icon="mdi:chevron-up"></ha-icon>
-                    </mwc-icon-button>
-                    <mwc-icon-button @click=${() => this._moveMeta(key, 1)} .disabled=${index === filledOrder.length - 1} aria-label="Move down">
-                      <ha-icon icon="mdi:chevron-down"></ha-icon>
-                    </mwc-icon-button>
-                  </div>
-                  <div class="meta-divider"></div>
-                </ha-settings-row>
-              `;
-            }
+            const label = this._labelForMeta(key);
             return html`
-              <ha-settings-row class="meta-row">
-                <span slot="heading">${this._labelForMeta(key)}</span>
-                <span slot="description"></span>
-                <div class="order-actions">
-                  <mwc-icon-button @click=${() => this._moveMeta(key, -1)} .disabled=${index === 0} aria-label="Move up">
-                    <ha-icon icon="mdi:chevron-up"></ha-icon>
-                  </mwc-icon-button>
-                  <mwc-icon-button @click=${() => this._moveMeta(key, 1)} .disabled=${index === filledOrder.length - 1} aria-label="Move down">
-                    <ha-icon icon="mdi:chevron-down"></ha-icon>
-                  </mwc-icon-button>
-                </div>
-                <ha-switch
-                  .checked=${this._isMetaShown(key)}
-                  @change=${(e) => this._toggleMeta(key, e)}
-                ></ha-switch>
-              </ha-settings-row>`;
+              <div class=${key === 'divider' ? 'meta-row divider' : 'meta-row'}>
+                <span aria-hidden=${key !== 'divider'}>${label}</span>
+                <button type="button" aria-label="${this._text('up')} · ${label}"
+                  ?disabled=${index === 0} @click=${() => this._moveMeta(key, -1)}>
+                  <ha-icon icon="mdi:chevron-up" aria-hidden="true"></ha-icon>
+                </button>
+                <button type="button" aria-label="${this._text('down')} · ${label}"
+                  ?disabled=${index === filledOrder.length - 1} @click=${() => this._moveMeta(key, 1)}>
+                  <ha-icon icon="mdi:chevron-down" aria-hidden="true"></ha-icon>
+                </button>
+                ${key !== 'divider' ? html`
+                  <ha-switch .checked=${this._isMetaShown(key)}
+                    @change=${(e) => this._toggleMeta(key, e)}>
+                    <span class="switch-label">${label}</span>
+                  </ha-switch>
+                ` : ''}
+              </div>`;
           })}
         </div>
         <ha-form
@@ -1290,22 +1366,17 @@ class KrisinformationAlertCardEditor extends LitElement {
     this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: next } }));
   }
 
-  _moveMeta(key, delta) {
-    // Normalize to the same order the UI renders (includes 'divider' and 'text' and all allowed keys)
-    const baseKeys = ['area','type','severity','sent'];
-    const specialKeys = ['divider','text'];
-    const allKeys = [...baseKeys, ...specialKeys];
-    const raw = (this._config.meta_order && Array.isArray(this._config.meta_order) && this._config.meta_order.length)
-      ? this._config.meta_order.filter((k) => allKeys.includes(k))
-      : [...allKeys];
-    // Deduplicate while preserving first occurrence
-    let current = raw.filter((k, i) => raw.indexOf(k) === i);
-    // Ensure presence of divider/text
-    if (!current.includes('divider')) current.push('divider');
-    if (!current.includes('text')) current.push('text');
-    // Ensure all allowed keys are present so their relative order is explicit
-    const filled = [...current, ...allKeys.filter((k) => !current.includes(k))];
+  _metaOrder() {
+    const defaults = ['area', 'type', 'severity', 'sent', 'divider', 'text'];
+    const order = Array.isArray(this._config.meta_order)
+      ? this._config.meta_order.filter((key) => defaults.includes(key))
+      : [];
+    if (!order.length) return defaults;
+    return [...new Set([...order, 'divider', 'text', ...defaults])];
+  }
 
+  _moveMeta(key, delta) {
+    const filled = this._metaOrder();
     const idx = filled.indexOf(key);
     if (idx < 0) return;
     const newIdx = Math.max(0, Math.min(filled.length - 1, idx + delta));
@@ -1317,42 +1388,17 @@ class KrisinformationAlertCardEditor extends LitElement {
     this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: this._config } }));
   }
 
-  _labelForMeta(key) {
-    const map = { area: 'Area', type: 'Type', severity: 'Severity', sent: 'Sent', text: 'Text', divider: '— Details —' };
-    return map[key] || key;
+  _text(key) {
+    const language = this.hass?.language || this.hass?.locale?.language || 'en';
+    return editorText[key]?.[language.toLowerCase().startsWith('sv') ? 1 : 0] || '';
   }
 
-  _computeLabel = (schema) => {
-    if (schema.label) return schema.label;
-    const labels = {
-      entity: 'Entity',
-      news_entity: 'News entity',
-      notices_entity: 'Notices entity',
-      title: 'Title',
-      show_header: 'Show header',
-      show_source_filter: 'Show source filter',
-      show_icon: 'Show icon',
-      severity_background: 'Severity background',
-      icon: 'Icon',
-      icon_color: 'Icon color',
-      max_items: 'Max items',
-      sort_order: 'Sort order',
-      date_format: 'Date format',
-      group_by: 'Group by',
-      filter_severities: 'Filter severities',
-      filter_areas: 'Filter areas (comma-separated)',
-      filter_sources: 'Sources to include',
-      collapse_details: 'Collapse details',
-      show_area: 'Show area',
-      show_type: 'Show type',
-      show_severity: 'Show severity',
-      show_sent: 'Show sent',
-      tap_action: 'Tap action',
-      double_tap_action: 'Double tap action',
-      hold_action: 'Hold action',
-    };
-    return labels[schema.name] || schema.name;
-  };
+  _labelForMeta(key) {
+    return this._text(key) || key;
+  }
+
+  _computeLabel = (schema) => this._text(schema.name) || schema.label || schema.name;
+  _computeHelper = (schema) => this._text(`${schema.name}_help`);
 }
 
 if (!customElements.get('krisinformation-alert-card-editor')) {
