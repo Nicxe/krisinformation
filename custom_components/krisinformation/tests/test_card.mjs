@@ -115,6 +115,37 @@ assert.deepEqual(card._visibleAlerts().map((item) => item.identifier), [
 const sourceGroups = card._renderGrouped(combined);
 assert.deepEqual(sourceGroups.map((group) => group.values[0]), ['VMA', 'News', 'Notices']);
 
+const Editor = customElements.get('krisinformation-alert-card-editor');
+const editor = new Editor();
+editor.hass = card.hass;
+editor.setConfig({ ...card.config, custom_setting: 'keep' });
+const feed = () => {
+  card.setConfig(editor._config);
+  return card._visibleAlerts().map((item) => item.source_type);
+};
+assert.match(editor._computeHelper({ name: 'filter_severities' }), /Unknown/);
+assert.match(editor._computeHelper({ name: 'filter_sources' }), /all/i);
+assert.equal(editor._labelForMeta('area'), 'Area');
+editor.hass = { ...card.hass, language: 'sv-SE' };
+assert.match(editor._computeHelper({ name: 'filter_areas' }), /kortet/);
+assert.equal(editor._labelForMeta('area'), 'Område');
+assert.equal(editor._computeLabel({ name: 'news_entity' }), 'Nyhetssensor');
+editor._valueChanged({ detail: { value: { filter_areas: ' Göteborg, , Stockholm ' } } });
+assert.deepEqual(editor._config.filter_areas, ['Göteborg', 'Stockholm']);
+assert.deepEqual(feed(), ['vma']);
+editor._valueChanged({ detail: { value: { filter_areas: '', filter_severities: ['Unknown'] } } });
+assert.deepEqual(feed(), ['news', 'notices']);
+editor._valueChanged({ detail: { value: { filter_severities: [], filter_sources: ['news'] } } });
+assert.deepEqual(feed(), ['news']);
+editor._valueChanged({ detail: { value: { filter_sources: [] } } });
+assert.deepEqual(feed(), ['news', 'notices', 'vma']);
+editor._moveMeta('area', 1);
+editor._toggleMeta('sent', { target: { checked: false } });
+assert.deepEqual(editor._config.meta_order, ['type', 'area', 'severity', 'sent', 'divider', 'text']);
+assert.equal(editor._isMetaShown('sent'), false);
+assert.equal(editor._config.custom_setting, 'keep');
+assert.equal(editor._config.date_format, 'locale');
+
 card._activeSource = 'news';
 assert.deepEqual(card._visibleAlerts().map((item) => item.identifier), ['news-1']);
 
