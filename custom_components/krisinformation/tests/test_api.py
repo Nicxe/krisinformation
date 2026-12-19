@@ -2,21 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 from datetime import timedelta
 import json
-import re
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs
 
-from aioresponses import CallbackResult, aioresponses
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from custom_components.krisinformation.api import (
     KrisinformationApiClient,
+    KrisinformationApiConnectionError,
     KrisinformationApiResponseError,
 )
 from custom_components.krisinformation.const import (
@@ -44,26 +44,20 @@ from custom_components.krisinformation.models import (
     html_to_text,
 )
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.test_util.aiohttp import (
+    AiohttpClientMocker,
+    AiohttpClientMockResponse,
+)
 
 
 async def test_news_request_and_normalization(
     hass: HomeAssistant,
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
     news_response: list[dict[str, Any]],
 ) -> None:
     """Test documented news parameters and safe normalized output."""
-    captured: dict[str, Any] = {}
-
-    def capture_request(url, **kwargs):
-        captured["url"] = str(url)
-        captured["headers"] = kwargs["headers"]
-        return CallbackResult(payload=news_response)
-
-    mock_aiohttp.get(
-        re.compile(rf"^{re.escape(KRISINFORMATION_NEWS_URL)}.*"),
-        callback=capture_request,
-    )
+    aioclient_mock.get(KRISINFORMATION_NEWS_URL, json=news_response)
     client = KrisinformationApiClient(async_get_clientsession(hass))
 
     items = await client.async_get_news(language="sv-SE")
@@ -76,7 +70,8 @@ async def test_news_request_and_normalization(
         "text": "Läs mer",
         "url": "https://example.com/news",
     }
-    query = parse_qs(urlparse(captured["url"]).query)
+    ((_, url, _, headers),) = aioclient_mock.mock_calls
+    query = parse_qs(url.query_string)
     assert query == {
         "allCounties": ["true"],
         "days": ["7"],
@@ -84,32 +79,23 @@ async def test_news_request_and_normalization(
         "includeTest": ["false"],
         "language": ["sv"],
     }
-    assert captured["headers"]["Accept"] == "application/json"
-    assert USER_AGENT_PRODUCT in captured["headers"]["User-Agent"]
-    assert INTEGRATION_VERSION in captured["headers"]["User-Agent"]
+    assert headers["Accept"] == "application/json"
+    assert USER_AGENT_PRODUCT in headers["User-Agent"]
+    assert INTEGRATION_VERSION in headers["User-Agent"]
 
 
 async def test_news_count_overrides_days(
     hass: HomeAssistant,
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
 ) -> None:
     """Test article count follows the API contract and omits days."""
-    captured_url = ""
-
-    def capture_request(url, **kwargs):
-        nonlocal captured_url
-        captured_url = str(url)
-        return CallbackResult(payload=[])
-
-    mock_aiohttp.get(
-        re.compile(rf"^{re.escape(KRISINFORMATION_NEWS_URL)}.*"),
-        callback=capture_request,
-    )
+    aioclient_mock.get(KRISINFORMATION_NEWS_URL, json=[])
     client = KrisinformationApiClient(async_get_clientsession(hass))
 
     await client.async_get_news(language="en-US", number_of_articles=12)
 
-    query = parse_qs(urlparse(captured_url).query)
+    ((_, url, _, _),) = aioclient_mock.mock_calls
+    query = parse_qs(url.query_string)
     assert query["language"] == ["en"]
     assert query["numberOfNewsArticles"] == ["12"]
     assert "days" not in query
@@ -117,21 +103,11 @@ async def test_news_count_overrides_days(
 
 async def test_notices_request_and_normalization(
     hass: HomeAssistant,
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
     notices_response: list[dict[str, Any]],
 ) -> None:
     """Test notice metadata is retained and ordered by change time."""
-    captured_url = ""
-
-    def capture_request(url, **kwargs):
-        nonlocal captured_url
-        captured_url = str(url)
-        return CallbackResult(payload=notices_response)
-
-    mock_aiohttp.get(
-        re.compile(rf"^{re.escape(KRISINFORMATION_NOTICES_URL)}.*"),
-        callback=capture_request,
-    )
+    aioclient_mock.get(KRISINFORMATION_NOTICES_URL, json=notices_response)
     client = KrisinformationApiClient(async_get_clientsession(hass))
 
     items = await client.async_get_notices(
@@ -149,7 +125,8 @@ async def test_notices_request_and_normalization(
     }
     assert newest.is_smhi_weather_warning is False
     assert newest.as_dict()["is_smhi_weather_warning"] is False
-    query = parse_qs(urlparse(captured_url).query)
+    ((_, url, _, _),) = aioclient_mock.mock_calls
+    query = parse_qs(url.query_string)
     assert query == {
         "allCounties": ["false"],
         "counties": ["14"],
@@ -158,15 +135,33 @@ async def test_notices_request_and_normalization(
     }
 
 
+async def test_news_timeout_raises_connection_error(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slow response must still be reported as a connection failure."""
+
+    async def delayed_news(method, url, data):
+        await asyncio.sleep(0)
+        return AiohttpClientMockResponse(method, url, json=[])
+
+    monkeypatch.setattr(
+        "custom_components.krisinformation.api.DEFAULT_TIMEOUT_SECONDS", 0
+    )
+    aioclient_mock.get(KRISINFORMATION_NEWS_URL, side_effect=delayed_news)
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+
+    with pytest.raises(KrisinformationApiConnectionError, match="timed out"):
+        await client.async_get_news(language="sv-SE")
+
+
 async def test_invalid_payload_raises_response_error(
     hass: HomeAssistant,
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
 ) -> None:
     """Test malformed API payloads do not leak into entity data."""
-    mock_aiohttp.get(
-        re.compile(rf"^{re.escape(KRISINFORMATION_NEWS_URL)}.*"),
-        payload={"unexpected": True},
-    )
+    aioclient_mock.get(KRISINFORMATION_NEWS_URL, json={"unexpected": True})
     client = KrisinformationApiClient(async_get_clientsession(hass))
 
     with pytest.raises(KrisinformationApiResponseError):
@@ -176,7 +171,7 @@ async def test_invalid_payload_raises_response_error(
 async def test_content_coordinators_are_independent(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
     notices_response: list[dict[str, Any]],
 ) -> None:
     """Test a news failure does not prevent notices from updating."""
@@ -191,13 +186,8 @@ async def test_content_coordinators_are_independent(
         entry_id="independent_sources",
         version=5,
     )
-    mock_aiohttp.get(
-        re.compile(rf"^{re.escape(KRISINFORMATION_NEWS_URL)}.*"), status=503
-    )
-    mock_aiohttp.get(
-        re.compile(rf"^{re.escape(KRISINFORMATION_NOTICES_URL)}.*"),
-        payload=notices_response,
-    )
+    aioclient_mock.get(KRISINFORMATION_NEWS_URL, status=503)
+    aioclient_mock.get(KRISINFORMATION_NOTICES_URL, json=notices_response)
     client = KrisinformationApiClient(async_get_clientsession(hass))
     news = KrisinformationNewsCoordinator(hass, client, entry)
     notices = KrisinformationNoticesCoordinator(hass, client, entry)

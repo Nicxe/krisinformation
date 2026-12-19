@@ -6,7 +6,7 @@
 ![GitHub stars](https://img.shields.io/github/stars/Nicxe/krisinformation)
 ![GitHub downloads](https://img.shields.io/github/downloads/nicxe/krisinformation/latest/total)
 
-Krisinformation is a custom Home Assistant integration for verified Swedish crisis information. It keeps VMA alerts on the original [Sveriges Radio VMA API](https://vmaapi.sr.se/index.html?urls.primaryName=v3.0-beta) and adds news and notices from the official [Krisinformation API v3](https://api.krisinformation.se/v3).
+Krisinformation brings verified Swedish crisis information into Home Assistant. VMA alerts come from [Sveriges Radio (SR)](https://vmaapi.sr.se/index.html?urls.primaryName=v3). News and notices come from [Krisinformation.se’s open data API](https://www.krisinformation.se/om-krisinformation.se/oppen-data/).
 
 The repository contains both the Home Assistant integration and the bundled `krisinformation-alert-card.js` Lovelace card.
 
@@ -65,16 +65,18 @@ Existing installations migrate automatically. The original VMA entity IDs are re
 
 ## Entities
 
-The exact entity IDs depend on the configured name and location. The integration creates:
+Entity IDs depend on your configured name and location. Use the state in automations and the attributes to read the messages.
 
-- A VMA count sensor with the normalized CAP messages in the `alerts` attribute.
-- An active VMA binary sensor.
-- A news count sensor with `items` and `latest` attributes when news is enabled.
-- A notices count sensor with `items` and `latest` attributes when notices are enabled.
+| Entity | State | Attributes |
+| --- | --- | --- |
+| VMA count | Number of active VMA messages matching your settings | `alerts` contains those messages |
+| Active VMA | `off` (Safe) for zero matches, `on` (Unsafe) for one or more | Same `alerts` list |
+| News and notices | One count per enabled source, limited by your filters and maximum items | `items` contains the list, `latest` the newest item or `null` |
+| Any of these | `unavailable` means Home Assistant cannot confirm the current state | Treat any previous messages as potentially out of date |
 
-News and notice item attributes include their identifier, headline, preamble, safe plain-text body, timestamps, geographic areas, links, and source-specific metadata. Notice items also expose `is_smhi_weather_warning`, which can be used in templates and diagnostics even when SMHI warnings are included. Large collection attributes are excluded from recorder history while remaining available to dashboards and templates.
+News can include several days of history. An item in the list does not necessarily mean an emergency is ongoing. A news outage leaves VMA and notices available.
 
-Each source has independent availability. A Krisinformation news outage therefore does not make VMA or notices unavailable.
+News and notice items include text, dates, areas and links. Notices also include `is_smhi_weather_warning`. The lists and `latest` are available in dashboards and templates but excluded from recorder history.
 
 ## Lovelace card
 
@@ -99,13 +101,60 @@ max_items: 10
 
 The source chips switch the visible feed without changing the integration filters. Card-level source, severity, and area filters are available in the editor. When content is grouped by source, groups are shown in priority order: **VMA, News, Notices**. Leaving the icon override blank uses a source-specific icon.
 
+### What the card looks like
+
+These screenshots use fictional data. The first shows all three sources with details expanded. The second shows the same card on a phone after selecting **VMA**.
+
+![Demo card with one VMA exercise, one news article and one notice](docs/images/card-sources.png)
+
+![Mobile demo card with only the VMA exercise visible](docs/images/card-vma-mobile.png)
+
+### Choose what appears
+
+- **At setup**, choose the municipality or county that supplies your sensors. For example, Lund selects local VMA messages and county-level content for Skåne. A minimum VMA severity of **Severe** includes **Severe** and **Extreme** in the sensors. The test feed replaces live VMA messages and can trigger automations.
+- **On the card**, leave a filter empty to include all values. The area filter matches part of the area text already in the sensors, so entering `Lund` can hide items labelled only `Skåne`. News and notices use **Unknown** for severity. Include it when filtering if you want to keep those sources visible.
+- **Under Fields and order**, use the switches to choose which fields appear. Move a field below the **Details** line to put it in the expandable part of each item.
+
 Consecutive items have a consistent 8-pixel gap, including items inside the same group. Advanced themes or card styling can override this through the `--kris-alert-item-gap` CSS variable.
 
 If automatic resource setup is unavailable, add `/local/krisinformation-alert-card.js` manually as a JavaScript module.
 
+### Show the card only when a source has items
+
+Edit the card and open **Visibility > Add condition**. Choose the sources you want to check:
+
+- **VMA only** — choose **Entity state** and check whether the active VMA binary sensor is `on`. You can also check whether the VMA count is above `0`.
+- **News or notices only** — choose **Entity numeric state**, select the news or notices count and set **Above** to `0`.
+- **Any of several sources** — add one **Or** group with a numeric condition above `0` for each count. Separate conditions outside the group must all match.
+
+This example shows the card when any of the three counts is positive. Replace the entity IDs in both places and remove any unused sources and their conditions.
+
+```yaml
+type: custom:krisinformation-alert-card
+entity: sensor.krisinformation_hela_sverige
+news_entity: sensor.krisinformation_hela_sverige_news
+notices_entity: sensor.krisinformation_hela_sverige_notices
+visibility:
+  - condition: or
+    conditions:
+      - condition: numeric_state
+        entity: sensor.krisinformation_hela_sverige
+        above: 0
+      - condition: numeric_state
+        entity: sensor.krisinformation_hela_sverige_news
+        above: 0
+      - condition: numeric_state
+        entity: sensor.krisinformation_hela_sverige_notices
+        above: 0
+```
+
+Save and exit edit mode to test. Inside a stack or grid, wrap the card in a [Conditional card](https://www.home-assistant.io/dashboards/conditional/) and use the same conditions.
+
+Counts reflect the integration's filters. The card's own filters can still hide items. News and notices can remain after an incident ends. An `unavailable` sensor does not satisfy the condition, so a hidden card cannot confirm that there are no alerts.
+
 ## Events and notifications
 
-The integration fires Home Assistant events after it has established an initial snapshot. Content fingerprints persist across restarts, so genuine changes that occurred while Home Assistant was offline can still be detected. Changing filters or enabling/disabling a source reseeds the snapshot without producing misleading event bursts.
+Sensors show what is available now. Events tell automations what changed. To receive a notification, create an automation that listens for the event you want.
 
 | Source | New | Updated | Removed/cancelled |
 | --- | --- | --- | --- |
@@ -113,29 +162,73 @@ The integration fires Home Assistant events after it has established an initial 
 | News | `krisinformation_new_news` | `krisinformation_updated_news` | `krisinformation_removed_news` |
 | Notices | `krisinformation_new_notice` | `krisinformation_updated_notice` | `krisinformation_removed_notice` |
 
-New and updated news/notice events contain the normalized item fields plus `source`. Removed events contain `source` and `identifier`.
+**After a restart**, the first successful VMA check shows matching alerts in the sensors without announcing them as new. For news and notices, the integration remembers previously seen items, so changes made while Home Assistant was offline can trigger events. Changing the area or enabling a source starts a fresh comparison.
 
-The integration does not create persistent or mobile notifications automatically. This avoids duplicate messages and lets each household choose the relevant destination, urgency, quiet hours, and actions. Example mobile notification for new Krisinformation news:
+### Mobile notification for a new VMA
+
+In the automation editor, choose **Manual event received** and enter `krisinformation_new_alert` as the event type. To use either complete example below, create a new automation, choose **Edit in YAML**, paste the example and replace `notify.mobile_app_your_phone` with your phone’s notification action.
+
+SR uses the Common Alerting Protocol (CAP) for VMA messages. The automation reads the alert text from `trigger.event.data.info.description`. Other useful fields under `info` are `headline`, `instruction` and `severity`. Some fields can be empty, so the example provides fallback text.
 
 ```yaml
-automation:
-  - alias: "Krisinformation new article"
-    triggers:
-      - trigger: event
-        event_type: krisinformation_new_news
-    actions:
-      - action: notify.mobile_app_your_phone
-        data:
-          title: "{{ trigger.event.data.headline }}"
-          message: >-
-            {{ trigger.event.data.preamble
-               or trigger.event.data.push_message
-               or trigger.event.data.body_text }}
-          data:
-            url: "{{ trigger.event.data.web_url }}"
+alias: "Krisinformation new VMA"
+triggers:
+  - trigger: event
+    event_type: krisinformation_new_alert
+actions:
+  - action: notify.mobile_app_your_phone
+    data:
+      title: "{{ trigger.event.data.info.headline | default('VMA', true) }}"
+      message: >-
+        {{ trigger.event.data.info.description
+           | default('Check Krisinformation.se for details.', true) }}
 ```
 
-For VMA, use `krisinformation_new_alert` and the CAP fields in `trigger.event.data`.
+VMA events cover your selected area even when the sensor hides messages below the minimum severity or hides updates and cancellations. To limit notifications by severity, add a condition on `trigger.event.data.info.severity`.
+
+### Mobile notification for a news article
+
+New and updated news and notice events include `source` (`news` or `notices`) and fields such as `headline`, `preamble` and `body_text`. They follow the integration’s content filters before the item limit is applied. Removed events carry only `source` and `identifier`.
+
+```yaml
+alias: "Krisinformation new article"
+triggers:
+  - trigger: event
+    event_type: krisinformation_new_news
+actions:
+  - action: notify.mobile_app_your_phone
+    data:
+      title: "{{ trigger.event.data.headline }}"
+      message: >-
+        {{ trigger.event.data.preamble
+           or trigger.event.data.push_message
+           or trigger.event.data.body_text }}
+      data:
+        url: "{{ trigger.event.data.web_url }}"
+```
+
+## Testing
+
+Use a separate Home Assistant test instance without real alert automations.
+
+### Try the VMA automation on demand
+
+1. Copy the VMA example into a new automation. Change `event_type` to `krisinformation_demo_vma` and `action` to `persistent_notification.create` before saving.
+2. Open [Settings > Tools > Events](https://my.home-assistant.io/redirect/tools_events) and enter `krisinformation_demo_vma` as the event type. Paste the following YAML into **Event data** and select **Fire event**.
+
+```yaml
+info:
+  headline: "TEST – VMA"
+  description: "This is a test. No action is needed."
+```
+
+Look for the test notification in Home Assistant. This checks the automation only. The sensors and card stay unchanged.
+
+### Try the sensors and card with SR’s test feed
+
+In the integration options, select **Test** for the VMA feed (called **VMA API environment** in earlier versions). This replaces the live VMA feed on that instance. News and notices still use the regular Krisinformation.se API.
+
+The integration checks about once a minute. SR decides when to publish test alerts, so you may have to wait. The first check can populate the card. To test the automation as well, keep the local notification action and use `krisinformation_new_alert` for the next new test alert.
 
 ## Release assets and migration
 

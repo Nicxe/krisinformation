@@ -7,10 +7,8 @@ CamelCase notice responses below are synthetic variants of the legacy fixtures.
 from __future__ import annotations
 
 from copy import deepcopy
-import re
 from typing import Any
 
-from aioresponses import aioresponses
 import pytest
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
@@ -31,7 +29,8 @@ from custom_components.krisinformation.const import (
 from custom_components.krisinformation.helpers import news_unique_id, notices_unique_id
 from custom_components.krisinformation.models import NewsItem, NoticeLayout
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 from .conftest import load_fixture
 
@@ -74,7 +73,7 @@ def _entry(location: str = "Hela Sverige", **options: Any) -> MockConfigEntry:
 
 
 def _mock_sources(
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
     empty_response: dict[str, Any],
     news: list[dict[str, Any]],
     notices: list[dict[str, Any]],
@@ -84,7 +83,7 @@ def _mock_sources(
         (KRISINFORMATION_NEWS_URL, news),
         (KRISINFORMATION_NOTICES_URL, notices),
     ):
-        mock_aiohttp.get(re.compile(rf"^{re.escape(url)}(?:\?|$)"), payload=payload)
+        aioclient_mock.get(url, json=payload)
 
 
 def _state(hass: HomeAssistant, entry: MockConfigEntry, source: str) -> State:
@@ -100,13 +99,13 @@ def _state(hass: HomeAssistant, entry: MockConfigEntry, source: str) -> State:
 
 async def test_real_camelcase_news_reaches_sensor(
     hass: HomeAssistant,
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
     empty_response: dict[str, Any],
 ) -> None:
     """Keep the real SE-Alert article, its national area, links, and timestamps."""
     response = load_fixture("krisinformation_news_camelcase.json")
     entry = _entry(include_unlocated=False)
-    _mock_sources(mock_aiohttp, empty_response, response, [])
+    _mock_sources(aioclient_mock, empty_response, response, [])
     entry.add_to_hass(hass)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -132,7 +131,7 @@ async def test_real_camelcase_news_reaches_sensor(
 @pytest.mark.parametrize("camelcase", [False, True], ids=["legacy", "camelcase"])
 async def test_content_formats_preserve_county_and_smhi_filters(
     hass: HomeAssistant,
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
     empty_response: dict[str, Any],
     news_response: list[dict[str, Any]],
     notices_response: list[dict[str, Any]],
@@ -156,7 +155,7 @@ async def test_content_formats_preserve_county_and_smhi_filters(
         include_unlocated=False,
         include_smhi_weather_warnings=False,
     )
-    _mock_sources(mock_aiohttp, empty_response, news, notices)
+    _mock_sources(aioclient_mock, empty_response, news, notices)
     entry.add_to_hass(hass)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -192,10 +191,10 @@ async def test_content_formats_preserve_county_and_smhi_filters(
 
 @pytest.mark.parametrize("source", ["news", "notices"])
 async def test_empty_content_response_is_valid(
-    hass: HomeAssistant, mock_aiohttp: aioresponses, source: str
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, source: str
 ) -> None:
     """An empty upstream list remains a successful empty collection."""
-    mock_aiohttp.get(re.compile(rf"^{re.escape(_SOURCE_URLS[source])}.*"), payload=[])
+    aioclient_mock.get(_SOURCE_URLS[source], json=[])
     client = KrisinformationApiClient(async_get_clientsession(hass))
 
     assert await getattr(client, f"async_get_{source}")(language="sv-SE") == ()
@@ -207,7 +206,7 @@ async def test_empty_content_response_is_valid(
 )
 async def test_missing_identity_is_an_api_error(
     hass: HomeAssistant,
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
     source: str,
     include_valid_item: bool,
 ) -> None:
@@ -215,9 +214,7 @@ async def test_missing_identity_is_an_api_error(
     payload = [{"headline": "Missing identity"}]
     if include_valid_item:
         payload.insert(0, {"contentId": 1, "headline": "Valid article"})
-    mock_aiohttp.get(
-        re.compile(rf"^{re.escape(_SOURCE_URLS[source])}.*"), payload=payload
-    )
+    aioclient_mock.get(_SOURCE_URLS[source], json=payload)
     client = KrisinformationApiClient(async_get_clientsession(hass))
 
     with pytest.raises(KrisinformationApiResponseError):
@@ -227,7 +224,7 @@ async def test_missing_identity_is_an_api_error(
 @pytest.mark.parametrize("source", ["news", "notices"])
 async def test_invalid_content_is_unavailable_instead_of_zero(
     hass: HomeAssistant,
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
     empty_response: dict[str, Any],
     source: str,
 ) -> None:
@@ -235,7 +232,7 @@ async def test_invalid_content_is_unavailable_instead_of_zero(
     entry = _entry()
     payloads = {"news": [], "notices": []}
     payloads[source] = [{"headline": "Missing identity"}]
-    _mock_sources(mock_aiohttp, empty_response, **payloads)
+    _mock_sources(aioclient_mock, empty_response, **payloads)
     entry.add_to_hass(hass)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -249,7 +246,7 @@ async def test_invalid_content_is_unavailable_instead_of_zero(
 @pytest.mark.parametrize("source", ["news", "notices"])
 async def test_invalid_refresh_preserves_items_without_removal_events(
     hass: HomeAssistant,
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
     empty_response: dict[str, Any],
     news_response: list[dict[str, Any]],
     notices_response: list[dict[str, Any]],
@@ -257,7 +254,7 @@ async def test_invalid_refresh_preserves_items_without_removal_events(
 ) -> None:
     """A malformed refresh keeps the last snapshot and never invents removals."""
     entry = _entry()
-    _mock_sources(mock_aiohttp, empty_response, news_response, notices_response)
+    _mock_sources(aioclient_mock, empty_response, news_response, notices_response)
     removed_events = []
     event_type = EVENT_REMOVED_NEWS if source == "news" else EVENT_REMOVED_NOTICE
     hass.bus.async_listen(event_type, removed_events.append)
@@ -267,10 +264,8 @@ async def test_invalid_refresh_preserves_items_without_removal_events(
     original_items = _state(hass, entry, source).attributes["items"]
     assert len(original_items) == 2
     coordinator = getattr(entry.runtime_data, f"{source}_coordinator")
-    mock_aiohttp.get(
-        re.compile(rf"^{re.escape(_SOURCE_URLS[source])}.*"),
-        payload=[{"headline": "Missing identity"}],
-    )
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(_SOURCE_URLS[source], json=[{"headline": "Missing identity"}])
 
     await coordinator.async_request_refresh()
     await hass.async_block_till_done()
@@ -280,9 +275,10 @@ async def test_invalid_refresh_preserves_items_without_removal_events(
     assert [item.as_dict() for item in coordinator.data] == original_items
     assert removed_events == []
 
-    mock_aiohttp.get(
-        re.compile(rf"^{re.escape(_SOURCE_URLS[source])}.*"),
-        payload=news_response if source == "news" else notices_response,
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(
+        _SOURCE_URLS[source],
+        json=news_response if source == "news" else notices_response,
     )
     await coordinator.async_refresh()
     await hass.async_block_till_done()
@@ -297,7 +293,7 @@ async def test_invalid_refresh_preserves_items_without_removal_events(
 @pytest.mark.parametrize("camelcase", [False, True], ids=["legacy", "camelcase"])
 async def test_content_id_zero_is_a_valid_identity_fallback(
     hass: HomeAssistant,
-    mock_aiohttp: aioresponses,
+    aioclient_mock: AiohttpClientMocker,
     source: str,
     camelcase: bool,
 ) -> None:
@@ -305,9 +301,7 @@ async def test_content_id_zero_is_a_valid_identity_fallback(
     payload = [{"ContentId": 0, "Headline": "Content ID only"}]
     if camelcase:
         payload = _camelcase(payload)
-    mock_aiohttp.get(
-        re.compile(rf"^{re.escape(_SOURCE_URLS[source])}.*"), payload=payload
-    )
+    aioclient_mock.get(_SOURCE_URLS[source], json=payload)
     client = KrisinformationApiClient(async_get_clientsession(hass))
 
     items = await getattr(client, f"async_get_{source}")(language="sv-SE")

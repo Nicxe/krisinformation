@@ -6,3 +6,5 @@ custom_components/krisinformation.zip
 /.npm-cache
 __pycache__/
 *.py[cod]
+.venv/
+.pytest_cache/
