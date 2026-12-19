@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import probatio
 import pytest
-import voluptuous as vol
-from voluptuous_serialize import convert
 
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
@@ -14,7 +13,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.config_validation import custom_serializer
 from homeassistant.helpers.translation import async_get_translations
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.krisinformation.const import (
     DOMAIN,
@@ -40,11 +39,11 @@ from custom_components.krisinformation.const import (
 )
 
 
-async def _check_controls(hass: HomeAssistant, schema: vol.Schema) -> None:
+async def _check_controls(hass: HomeAssistant, schema: probatio.Schema) -> None:
     """Check the controls and translated choices delivered to the frontend."""
     fields = {
         field["name"]: field
-        for field in convert(schema, custom_serializer=custom_serializer)
+        for field in probatio.to_field_list(schema, custom_serializer=custom_serializer)
     }
     for key, maximum in ((CONF_NEWS_DAYS, 30), (CONF_MAX_ITEMS, 50)):
         box = fields[key]["selector"]["number"]

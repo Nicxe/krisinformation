@@ -7,7 +7,6 @@ from collections.abc import Iterable
 from typing import Any
 
 from aiohttp import ClientError, ClientResponseError, ClientSession
-import async_timeout
 from homeassistant.const import __version__ as HA_VERSION
 
 from .const import (
@@ -68,7 +67,7 @@ class KrisinformationApiClient:
         self, url: str, params: dict[str, str]
     ) -> list[dict[str, Any]]:
         try:
-            async with async_timeout.timeout(DEFAULT_TIMEOUT_SECONDS):
+            async with asyncio.timeout(DEFAULT_TIMEOUT_SECONDS):
                 async with self._session.get(
                     url, params=params, headers=self._headers
                 ) as response:

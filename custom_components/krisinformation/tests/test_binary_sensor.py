@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 from unittest.mock import MagicMock
 
-from aioresponses import aioresponses
 from homeassistant.core import HomeAssistant
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.krisinformation.const import PRODUCTION_BASE_URL
 
@@ -21,14 +20,11 @@ class TestBinarySensorSetup:
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
-        mock_aiohttp: aioresponses,
+        aioclient_mock: AiohttpClientMocker,
         empty_response: dict[str, Any],
     ) -> None:
         """Test binary sensor entity is created when entry is set up."""
-        mock_aiohttp.get(
-            re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"),
-            payload=empty_response,
-        )
+        aioclient_mock.get(PRODUCTION_BASE_URL, json=empty_response)
 
         mock_config_entry.add_to_hass(hass)
 
@@ -51,14 +47,11 @@ class TestBinarySensorState:
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
-        mock_aiohttp: aioresponses,
+        aioclient_mock: AiohttpClientMocker,
         empty_response: dict[str, Any],
     ) -> None:
         """Test binary sensor is OFF when no alerts."""
-        mock_aiohttp.get(
-            re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"),
-            payload=empty_response,
-        )
+        aioclient_mock.get(PRODUCTION_BASE_URL, json=empty_response)
 
         mock_config_entry.add_to_hass(hass)
 
@@ -80,14 +73,11 @@ class TestBinarySensorState:
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
-        mock_aiohttp: aioresponses,
+        aioclient_mock: AiohttpClientMocker,
         single_alert_response: dict[str, Any],
     ) -> None:
         """Test binary sensor is ON when alerts present."""
-        mock_aiohttp.get(
-            re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"),
-            payload=single_alert_response,
-        )
+        aioclient_mock.get(PRODUCTION_BASE_URL, json=single_alert_response)
 
         mock_config_entry.add_to_hass(hass)
 
@@ -190,14 +180,11 @@ class TestBinarySensorAttributes:
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
-        mock_aiohttp: aioresponses,
+        aioclient_mock: AiohttpClientMocker,
         single_alert_response: dict[str, Any],
     ) -> None:
         """Test binary sensor has alerts attribute."""
-        mock_aiohttp.get(
-            re.compile(rf"^{re.escape(PRODUCTION_BASE_URL)}.*"),
-            payload=single_alert_response,
-        )
+        aioclient_mock.get(PRODUCTION_BASE_URL, json=single_alert_response)
 
         mock_config_entry.add_to_hass(hass)
 
