@@ -135,7 +135,18 @@ These screenshots use fictional data. The first shows all three sources with det
 
 Consecutive items have a consistent 8-pixel gap, including items inside the same group. Advanced themes or card styling can override this through the `--kris-alert-item-gap` CSS variable.
 
-If automatic resource setup is unavailable, add `/local/krisinformation-alert-card.js` manually as a JavaScript module.
+### Card installation and recovery
+
+Sensor setup continues if the card cannot be installed. For a missing card, check the Home Assistant logs, the bundled file and write access to `config/www`. The directory serves public files. Keep private information out of it. If a custom file already uses this name, back it up and move it before retrying. Restart Home Assistant after fixing file access.
+
+When the integration creates `www` for the first time, it can serve the single bundled module at `/krisinformation-static/krisinformation-alert-card.js` for that boot. The next normal start uses `/local/krisinformation-alert-card.js`. In storage mode, review **Dashboard resources** if the log warns about duplicate modules. Keep one current module. The integration leaves extra resources in place.
+
+If you manage resources in YAML, keep your resource list and add this single item under `lovelace.resources` after confirming the file is available under `/local`. Restart first if the directory was just created. Update the version query when installing a new build.
+
+```yaml
+- url: /local/krisinformation-alert-card.js?v=1
+  type: module
+```
 
 ### Show the card only when a source has items
 

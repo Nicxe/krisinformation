@@ -159,7 +159,8 @@ async def async_setup(hass, config):
         )
         if issue and issue.translation_placeholders:
             _test_event_reminder(hass, entry)
-    await async_setup_frontend(hass)
+    # Slow dashboard storage must not delay time-sensitive feed setup.
+    hass.async_create_task(async_setup_frontend(hass), "Install alert card")
     return True
 
 
