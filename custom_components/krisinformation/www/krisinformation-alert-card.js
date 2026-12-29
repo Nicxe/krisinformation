@@ -923,6 +923,9 @@ var fields = {
 	notices: "notices_entity"
 };
 var sourceId = (config, source) => config?.[fields[source]];
+function sourceFilter(config) {
+	return Array.isArray(config?.filter_sources) ? config.filter_sources.map((value) => String(value).toLowerCase()) : [];
+}
 function wrongSensor(hass, config, source) {
 	const id = sourceId(config, source);
 	if (!id) return false;
@@ -933,7 +936,11 @@ function wrongSensor(hass, config, source) {
 		if (Array.isArray(data?.alerts) && !Array.isArray(data?.items)) return source !== "vma";
 		if (source === "vma" && Array.isArray(data?.items) && !Array.isArray(data?.alerts)) return true;
 	}
-	return source === "notices" && id === config.news_entity;
+	if (source !== "vma" && config.news_entity === config.notices_entity) {
+		const allowed = sourceFilter(config);
+		return source !== (allowed.includes("notices") && !allowed.includes("news") ? "notices" : "news");
+	}
+	return false;
 }
 function wrongFields(hass, config) {
 	return Object.keys(fields).filter((source) => wrongSensor(hass, config, source)).map((source) => fields[source]);
@@ -1444,7 +1451,7 @@ var KrisinformationAlertCard = class extends i {
 		return sources;
 	}
 	_includedSources() {
-		const allowed = (this.config?.filter_sources || []).map((s) => String(s).toLowerCase());
+		const allowed = sourceFilter(this.config);
 		return this._configuredSources().filter((s) => !allowed.length || allowed.includes(s));
 	}
 	_showSourceFilter() {

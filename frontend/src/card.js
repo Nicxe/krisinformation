@@ -2,7 +2,7 @@ import { LitElement, html } from 'lit';
 import { normalizeCapAlerts, normalizeContentItems } from './normalize.js';
 import { performAction } from './actions.js';
 import { RowGestures } from './gestures.js';
-import { HealthReader, sensorEnvironment, sourceId, sourceStatus, wrongSensor } from './status.js';
+import { HealthReader, sensorEnvironment, sourceFilter, sourceId, sourceStatus, wrongSensor } from './status.js';
 import { migrateConfig, selectEntities } from './config.js';
 import { styles } from './styles.js';
 
@@ -125,7 +125,7 @@ export class KrisinformationAlertCard extends LitElement {
   }
 
   _includedSources() {
-    const allowed = (this.config?.filter_sources || []).map((s) => String(s).toLowerCase());
+    const allowed = sourceFilter(this.config);
     return this._configuredSources().filter((s) => !allowed.length || allowed.includes(s));
   }
 
