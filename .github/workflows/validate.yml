@@ -58,3 +58,13 @@ jobs:
 
       - name: Test card
         run: ./scripts/run_card_tests.sh
+
+      - name: Verify the shipped card from locked sources
+        run: |
+          npm ci --prefix frontend --ignore-scripts
+          npm --prefix frontend run check
+
+      - name: Test the card and editor offline
+        run: |
+          frontend/node_modules/.bin/playwright install --with-deps --only-shell chromium
+          npm --prefix frontend test

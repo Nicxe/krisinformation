@@ -1,31 +1,28 @@
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 
-const tag = (strings, ...values) => ({ strings, values });
-class LitElement {
-  disconnectedCallback() {}
-  dispatchEvent() { return true; }
-}
-
+// Load the shipped bundle with its own Lit. Keep elements disconnected here
+// so the logic tests can inspect template values without a rendering engine.
+globalThis.window = globalThis;
+globalThis.HTMLElement = class extends EventTarget {};
+globalThis.CSSStyleSheet = class {};
+globalThis.document = {
+  createElement: (name) => ({ name }),
+  createTreeWalker: () => ({}),
+};
 const registry = new Map();
 globalThis.customElements = {
-  define: (name, constructor) => registry.set(name, constructor),
+  define(name, constructor) {
+    assert.ok(!registry.has(name), `duplicate custom element: ${name}`);
+    // Browsers read this getter at registration. Lit finalizes properties here.
+    void constructor.observedAttributes;
+    registry.set(name, constructor);
+  },
   get: (name) => registry.get(name),
 };
-globalThis.document = { createElement: (name) => ({ name }) };
-globalThis.window = {
-  LitElement,
-  litHtml: { html: tag, css: tag },
-  customCards: [],
-  open: () => {},
-};
+window.customCards = [];
+window.open = () => {};
 globalThis.history = { pushState: () => {} };
-globalThis.CustomEvent = class {
-  constructor(type, options = {}) {
-    this.type = type;
-    this.detail = options.detail;
-  }
-};
 
 const cardModuleUrl = process.env.KRISINFORMATION_CARD_MODULE_PATH
   ? pathToFileURL(process.env.KRISINFORMATION_CARD_MODULE_PATH)
@@ -294,7 +291,13 @@ savedCard.hass = {
 assert.deepEqual(savedCard._visibleAlerts().map((item) => item.identifier), ['vma-1', 'notice-1']);
 
 assert.equal(window.customCards[0].type, 'krisinformation-alert-card');
-const styles = Card.styles.strings.join('');
+// Existing dashboards can still reference a second versioned resource URL.
+await import(new URL('?v=second-load', cardModuleUrl));
+assert.equal(customElements.get('krisinformation-alert-card'), Card);
+assert.equal(customElements.get('krisinformation-alert-card-editor'), Editor);
+assert.equal(window.customCards.length, 1, 'show the card once in the picker');
+
+const styles = Card.styles.cssText;
 assert.match(styles, /--kris-alert-item-gap:\s*8px/);
 assert.match(styles, /\.area-group\s*>\s*\.alert\s*\+\s*\.alert/);
 console.log('Krisinformation card tests passed');
