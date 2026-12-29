@@ -53,4 +53,33 @@ await withCardBrowser(async (page) => {
     elements.every((a) => a.target === '_blank' && a.relList.contains('noopener') && a.relList.contains('noreferrer'))));
 });
 
+await withCardBrowser(async (page) => {
+  const navigate = async (path, replace = false, cancel = false) => {
+    const card = await mountCard(page, {
+      ...combinedConfig,
+      tap_action: { action: 'navigate', navigation_path: path, navigation_replace: replace },
+    });
+    await card.evaluate((element, cancel) => {
+      window.navigation = [];
+      element.addEventListener('hass-navigate', (event) => {
+        window.navigation.push(event.detail);
+        if (cancel) event.preventDefault();
+      });
+      element.addEventListener('location-changed', () => window.navigation.push('changed'));
+    }, cancel);
+    await card.locator('.source-vma .row-action').press('Enter');
+    return page.evaluate(() => [window.navigation, location.hash, history.length]);
+  };
+  const before = await page.evaluate(() => history.length);
+  assert.deepEqual(await navigate('#vma-popup'),
+    [[{ path: '#vma-popup', replace: false }, 'changed'], '#vma-popup', before + 1]);
+  assert.deepEqual(await navigate('#details', true),
+    [[{ path: '#details', replace: true }, 'changed'], '#details', before + 1]);
+  assert.deepEqual(await navigate('#canceled', false, true),
+    [[{ path: '#canceled', replace: false }], '#details', before + 1]);
+  for (const bad of ['#', '#   ', '#x\ny', '#x\\y', '#x\u007f', '//example.org', 'https://example.org', 'javascript:void(0)']) {
+    assert.deepEqual(await navigate(bad), [[], '#details', before + 1]);
+  }
+});
+
 console.log('Offline Chromium content and link checks passed');

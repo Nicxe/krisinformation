@@ -23,7 +23,11 @@ await withCardBrowser(async (page) => {
   const mount = async (actions, denyFirst = false) => {
     const hass = sampleHass();
     hass.states[combinedConfig.entity].attributes.alerts[0].info.instruction = 'Follow the blue markers.';
-    hass.services = { light: { turn_on: { target: {} }, turn_off: { target: {} } } };
+    hass.services = {
+      light: { turn_on: { target: {} }, turn_off: { target: {} } },
+      persistent_notification: { create: { fields: { message: { required: true } } } },
+      homeassistant: { update_entity: { fields: { entity_id: { required: true } } } },
+    };
     const card = await mountCard(page, { ...combinedConfig, ...actions }, hass);
     await card.evaluate((element, deny) => {
       window.calls = [];
@@ -60,6 +64,22 @@ await withCardBrowser(async (page) => {
   await tap();
   assert.deepEqual(await calls(), [['light', 'turn_off', service_data, undefined]]);
 
+  // Older dashboard editors saved an empty target even for services without one.
+  const message = { message: 'Test' };
+  const update = { action: 'perform-action', perform_action: 'homeassistant.update_entity' };
+  const entity = { entity_id: combinedConfig.entity };
+  for (const [action, expected] of [
+    [{ action: 'call-service', service: 'persistent_notification.create', service_data: message, target: {} },
+      ['persistent_notification', 'create', message, undefined]],
+    [{ action: 'perform-action', perform_action: 'persistent_notification.create', data: message, target: {} },
+      ['persistent_notification', 'create', message, undefined]],
+    [{ ...update, data: entity }, ['homeassistant', 'update_entity', entity, undefined]],
+  ]) {
+    await mount({ tap_action: action });
+    await tap();
+    assert.deepEqual(await calls(), [expected]);
+  }
+
   // Use native Chromium dialogs. Even a rejected confirmation must be handled.
   const dialogs = [];
   let accept = false;
@@ -92,6 +112,16 @@ await withCardBrowser(async (page) => {
     { ...modern, service: 'light.turn_off' },
     { ...modern, data: { entity_id: 'light.hall' } },
     { ...modern, service_data: { brightness_pct: 75 } },
+    { ...modern, target: {} },
+    { ...legacy, service_data, target: {} },
+    { ...update, data: entity, target: {} },
+    { ...modern, perform_action: 'unknown.do_something', target: {} },
+    { ...modern, perform_action: 'unknown.do_something', data: entity, target: {} },
+    { ...legacy, service_data, target: null },
+    { ...legacy, service_data, target: [] },
+    { ...update, target: {} },
+    { ...update, target: { area_id: 'hall' } },
+    { ...update, data: entity, target: { entity_id: 'sensor.other' } },
     { ...modern, target: 'light.hall' },
     { ...modern, target: { entity_id: [] } },
     { ...legacy, target: { entity_id: 123 } },
@@ -143,6 +173,77 @@ await withCardBrowser(async (page) => {
   await settle();
   assert.deepEqual(await calls(), [turnOff], 'suppress pending tap after a double tap');
 
+  // Measure from the first release to the next press, even if the second
+  // release falls outside the double-tap window. Give hold its own outcome.
+  const distinct = { ...gestures, hold_action: { action: 'more-info' } };
+  const secondPress = async (gap) => {
+    await vma.click();
+    await page.clock.runFor(gap);
+    await page.mouse.down();
+  };
+  for (const gap of [190, 249, 250, 251]) {
+    await mount(distinct);
+    await secondPress(gap);
+    await page.clock.runFor(100);
+    assert.deepEqual(await calls(), gap < 250 ? [] : [turnOn], `second press at ${gap} ms`);
+    await page.mouse.up();
+    await settle();
+    assert.deepEqual(await calls(), gap < 250 ? [turnOff] : [turnOn, turnOn], `gap: ${gap} ms`);
+    assert.deepEqual(await moreInfo(), []);
+  }
+
+  await mount({ ...distinct, double_tap_action: {} });
+  await secondPress(190);
+  await page.clock.runFor(100);
+  await page.mouse.up();
+  await settle();
+  assert.deepEqual(await calls(), [turnOn], 'an unset double tap falls back to one tap');
+
+  await mount(distinct);
+  await secondPress(190);
+  await page.clock.runFor(500);
+  await page.mouse.up();
+  await settle();
+  assert.deepEqual(await calls(), [], 'a second press held for 500 ms suppresses both tap actions');
+  assert.deepEqual(await moreInfo(), [combinedConfig.entity]);
+
+  await mount(distinct);
+  await vma.hover();
+  await page.mouse.down();
+  await page.clock.runFor(499);
+  await page.mouse.up();
+  await settle();
+  assert.deepEqual(await calls(), [turnOn], 'a single 499 ms press is a tap');
+  assert.deepEqual(await moreInfo(), []);
+
+  for (const change of ['config', 'row']) {
+    const active = await mount(distinct);
+    await secondPress(190);
+    await active.evaluate(async (card, change) => {
+      if (change === 'config') {
+        card.setConfig({ ...card.config, title: 'Reconfigured' });
+      } else {
+        const states = structuredClone(card.hass.states);
+        states[card.config.entity].attributes.alerts[0].identifier = 'replacement';
+        card.hass = { ...card.hass, states };
+      }
+      await card.updateComplete;
+    }, change);
+    await page.clock.runFor(100);
+    await page.mouse.up();
+    await settle();
+    assert.deepEqual(await calls(), [], `a different ${change} cannot inherit the gesture`);
+    assert.deepEqual(await moreInfo(), []);
+  }
+
+  await mount(distinct);
+  await vma.press('Enter');
+  await page.clock.runFor(190);
+  await vma.press('Space');
+  await settle();
+  assert.deepEqual(await calls(), [turnOn, turnOn], 'rapid keyboard activations remain independent');
+  assert.deepEqual(await moreInfo(), []);
+
   await mount(gestures);
   await vma.hover();
   await page.mouse.down();
@@ -177,6 +278,21 @@ await withCardBrowser(async (page) => {
   await settle();
   assert.deepEqual(await calls(), [], 'canceled touches must not run a hold');
 
+  for (const cancel of ['pointercancel', 'pointerleave', 'lostpointercapture']) {
+    await mount(distinct);
+    await vma.dispatchEvent('pointerdown', pointer);
+    await vma.dispatchEvent('pointerup', pointer);
+    await page.clock.runFor(190);
+    await vma.dispatchEvent('pointerdown', pointer);
+    await vma.dispatchEvent(cancel, pointer);
+    await page.clock.runFor(100);
+    await vma.dispatchEvent('pointerup', pointer);
+    await settle();
+    assert.deepEqual(await calls(), [], `${cancel} must not revive the first tap`);
+    assert.deepEqual(await moreInfo(), []);
+  }
+
+  await mount(gestures);
   // Release inside the same button to exercise drag cancellation even if a click follows.
   const { x, y, width, height } = await vma.boundingBox();
   await page.mouse.move(x + width / 2, y + height / 2);

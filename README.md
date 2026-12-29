@@ -159,7 +159,11 @@ Consecutive items have a consistent 8-pixel gap, including items inside the same
 
 Tap a row or use Enter or Space to open the corresponding entity. The visual editor can also configure navigation, a URL, an action or no action. A hold requires a configured hold action. A double tap on one row uses its double-tap action or one tap if unset. Expanding details and following links are separate controls.
 
+For a dashboard popup, use `action: navigate` with a quoted fragment such as `navigation_path: "#vma-popup"`. This keeps the current dashboard path and query. The second press of a double tap must start within 250 ms of the first release. A press lasting at least 500 ms counts as a hold.
+
 For service actions use `perform-action`, `perform_action`, `data` and `target`. Older `call-service`, `service` and `service_data` configurations remain supported. Specify a single, unambiguous destination. For a service that requires a target, omitting it or combining conflicting destinations blocks the call. For a service without a target, Home Assistant must provide its service description.
+
+An empty `target: {}` is accepted only for a known service that needs no target and has no destination in its data. If a legacy action specifies an entity in `service_data`, omit the empty `target` field.
 
 ```yaml
 tap_action:
