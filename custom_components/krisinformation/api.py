@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any, TypeVar
 
 from aiohttp import ClientError, ClientResponse, ClientResponseError, ClientSession
@@ -22,6 +23,14 @@ from .models import NewsItem, NoticeItem
 
 _Item = TypeVar("_Item", NewsItem, NoticeItem)
 _MAX_FEED_BYTES = 4 * 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class NewsSnapshot:
+    """Keep local filter evidence with its response, separate from visible news."""
+
+    items: tuple[NewsItem, ...]
+    unfiltered_ids: frozenset[str]
 
 
 class KrisinformationApiError(Exception):
@@ -186,6 +195,27 @@ class KrisinformationApiClient:
         include_test: bool = False,
     ) -> tuple[NewsItem, ...]:
         """Return normalized news ordered from newest to oldest."""
+        snapshot = await self.async_get_news_snapshot(
+            language=language,
+            county_codes=county_codes,
+            all_counties=all_counties,
+            days=days,
+            number_of_articles=number_of_articles,
+            include_test=include_test,
+        )
+        return snapshot.items
+
+    async def async_get_news_snapshot(
+        self,
+        *,
+        language: str,
+        county_codes: Iterable[str] | None = None,
+        all_counties: bool = True,
+        days: int = NEWS_DEFAULT_DAYS,
+        number_of_articles: int | None = None,
+        include_test: bool = False,
+    ) -> NewsSnapshot:
+        """Return requested articles and IDs observed before local filtering."""
         params = {
             "format": "json",
             "language": self._language_code(language),
@@ -202,7 +232,10 @@ class KrisinformationApiClient:
             items = _newest(NewsItem.from_api(item) for item in payload)
         except (ValueError, OverflowError):
             raise KrisinformationApiResponseError("Invalid news item") from None
-        return tuple(item for item in items if include_test or not item.is_test)
+        return NewsSnapshot(
+            items=tuple(item for item in items if include_test or not item.is_test),
+            unfiltered_ids=frozenset(item.identifier for item in items),
+        )
 
     async def async_get_notices(
         self,

@@ -22,6 +22,7 @@ from custom_components.krisinformation.api import (
     KrisinformationApiError,
     KrisinformationApiResponseError,
     KrisinformationApiTimeoutError,
+    NewsSnapshot,
 )
 from custom_components.krisinformation.const import (
     INTEGRATION_VERSION,
@@ -378,7 +379,9 @@ async def test_news_coordinator_applies_source_and_geographic_options(
     news_response[0]["Area"][0]["Description"] = "Västra Götalands län"
     items = tuple(NewsItem.from_api(item) for item in news_response)
     client = MagicMock()
-    client.async_get_news = AsyncMock(return_value=items)
+    client.async_get_news_snapshot = AsyncMock(
+        return_value=NewsSnapshot(items, frozenset(item.identifier for item in items))
+    )
     entry = MockConfigEntry(
         domain="krisinformation",
         data={"name": "Local", "municipality": "Göteborg"},
@@ -397,7 +400,7 @@ async def test_news_coordinator_applies_source_and_geographic_options(
 
     await coordinator.async_refresh()
 
-    client.async_get_news.assert_awaited_once_with(
+    client.async_get_news_snapshot.assert_awaited_once_with(
         language="sv-SE",
         county_codes=("14",),
         all_counties=False,
@@ -413,6 +416,7 @@ async def test_disabled_news_source_avoids_api_requests(
     """Test disabling news avoids unnecessary cloud polling."""
     client = MagicMock()
     client.async_get_news = AsyncMock()
+    client.async_get_news_snapshot = AsyncMock()
     entry = MockConfigEntry(
         domain="krisinformation",
         data={"name": "VMA only", "municipality": "Hela Sverige"},
@@ -426,3 +430,4 @@ async def test_disabled_news_source_avoids_api_requests(
 
     assert coordinator.data == ()
     client.async_get_news.assert_not_awaited()
+    client.async_get_news_snapshot.assert_not_awaited()
