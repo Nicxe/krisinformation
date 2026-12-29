@@ -104,7 +104,11 @@ class KrisinformationCountSensor(_BaseKrisinformationEntity):
         data = self.coordinator.data or {}
         alerts: List[Dict[str, Any]] = data.get("alerts") or []
         # Expose full CAP list for dashboards/automation templates
-        return {"alerts": alerts, "messages": data.get("messages") or []}
+        return {
+            "alerts": alerts,
+            "messages": data.get("messages") or [],
+            "environment": self.coordinator.environment,
+        }
 
     # Note: The former list sensor has been merged into this count sensor.
 

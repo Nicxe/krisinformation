@@ -28,7 +28,7 @@
           "municipality": "VMA alerts use your selected area. For a municipality, news and notices cover the whole county.",
           "include_update_cancel": "The `messages` attribute on both VMA sensors shows matching updates and explicit cancellations from the latest response. Updated alerts count while active. Cancellations never count. This setting does not affect automation events.",
           "severity_min": "For example, Severe includes Severe and Extreme alerts. This filter affects the sensors only.",
-          "api_environment": "Test replaces the live VMA feed and can trigger automations. News and notices stay live.",
+          "api_environment": "Test replaces the live VMA feed and uses separate events. Test data can still trigger automations based on sensor states. News and notices stay live.",
           "include_smhi_weather_warnings": "Turn this off if you use SMHI Alerts and want to avoid duplicate weather warnings."
         }
       },
@@ -54,7 +54,7 @@
           "municipality": "VMA alerts use your selected area. For a municipality, news and notices cover the whole county.",
           "include_update_cancel": "The `messages` attribute on both VMA sensors shows matching updates and explicit cancellations from the latest response. Updated alerts count while active. Cancellations never count. This setting does not affect automation events.",
           "severity_min": "For example, Severe includes Severe and Extreme alerts. This filter affects the sensors only.",
-          "api_environment": "Test replaces the live VMA feed and can trigger automations. News and notices stay live.",
+          "api_environment": "Test replaces the live VMA feed and uses separate events. Test data can still trigger automations based on sensor states. News and notices stay live.",
           "include_smhi_weather_warnings": "Turn this off if you use SMHI Alerts and want to avoid duplicate weather warnings."
         }
       },
@@ -89,13 +89,19 @@
         "data_description": {
           "include_update_cancel": "The `messages` attribute on both VMA sensors shows matching updates and explicit cancellations from the latest response. Updated alerts count while active. Cancellations never count. This setting does not affect automation events.",
           "severity_min": "For example, Severe includes Severe and Extreme alerts. This filter affects the sensors only.",
-          "api_environment": "Test replaces the live VMA feed and can trigger automations. News and notices stay live.",
+          "api_environment": "Test replaces the live VMA feed and uses separate events. Test data can still trigger automations based on sensor states. News and notices stay live.",
           "include_smhi_weather_warnings": "Turn this off if you use SMHI Alerts and want to avoid duplicate weather warnings."
         }
       }
     },
     "error": {
       "whole_number": "Enter a whole number."
+    }
+  },
+  "issues": {
+    "test_event_migration": {
+      "title": "Update VMA test automations for {entry}",
+      "description": "This entry receives no live VMA alerts in test mode. Select **Live** under **VMA feed** to receive live alerts.\n\nChange the event type in any automation intended to respond to the test feed. Use the corresponding event name below.\n\n- New alert `krisinformation_test_new_alert`\n- Update `krisinformation_test_updated_alert`\n- Cancellation `krisinformation_test_canceled_alert`\n\nAlso check automations based on sensor states. Test data can still trigger them."
     }
   },
   "entity": {

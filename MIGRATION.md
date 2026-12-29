@@ -1,5 +1,17 @@
 # Migration Guide
 
+## Separate VMA test events
+
+Existing production triggers keep their names. If a test automation listens to VMA events on the SR test feed, update its event type before using it again.
+
+| Old test trigger | Replacement on the test feed |
+| --- | --- |
+| `krisinformation_new_alert` | `krisinformation_test_new_alert` |
+| `krisinformation_updated_alert` | `krisinformation_test_updated_alert` |
+| `krisinformation_canceled_alert` | `krisinformation_test_canceled_alert` |
+
+Upgrading a test entry creates a reminder under **Settings → System → Repairs**. Switching back to production removes the reminder. Existing state triggers still see the same VMA entities. Require the attribute `environment` to equal `production` before any real action. Test mode replaces live VMA coverage for that entry. It does not change news or notices.
+
 ## VMA incident counting
 
 When upgrading from 2.6.0 or earlier, keep the same VMA entities. A warning that SR updates remains active. The count, binary sensor and `alerts` now describe active incidents. Multiple revisions for one incident count once, and one message naming two incidents can supply two list entries. Use `incident_id` for grouping. The original `incidents` string is retained.

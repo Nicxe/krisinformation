@@ -67,7 +67,11 @@ class KrisinformationActiveBinary(CoordinatorEntity, BinarySensorEntity):
     def extra_state_attributes(self):
         data = self.coordinator.data or {}
         alerts = data.get("alerts") or []
-        return {"alerts": alerts, "messages": data.get("messages") or []}
+        return {
+            "alerts": alerts,
+            "messages": data.get("messages") or [],
+            "environment": self.coordinator.environment,
+        }
 
     @property
     def device_info(self):

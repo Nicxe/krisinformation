@@ -193,6 +193,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Configure Krisinformation."""
 
     VERSION = 5
+    MINOR_VERSION = 2
 
     def __init__(self) -> None:
         self._pending_entry_title: str | None = None
