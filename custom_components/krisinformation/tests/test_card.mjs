@@ -182,6 +182,44 @@ const sourceGroups = card._renderGrouped(combined);
 assert.deepEqual(sourceGroups.map((group) => group.values[0]), ['VMA', 'News', 'Notices']);
 
 const Editor = customElements.get('krisinformation-alert-card-editor');
+const priorityEditor = new Editor();
+priorityEditor.hass = card.hass;
+const savedOrder = Object.freeze({
+  entity: 'sensor.vma',
+  news_entity: 'sensor.news',
+  notices_entity: 'sensor.notices',
+  filter_sources: ['vma', 'news'],
+  max_items: 1,
+  sort_order: 'time_desc',
+  group_by: 'source',
+  hold_action: { action: 'more-info' },
+  custom_setting: 'keep',
+});
+priorityEditor.setConfig(savedOrder);
+const priorityField = { name: 'vma_first' };
+const formData = () => priorityEditor.render().values.find((value) => value?.entity === savedOrder.entity);
+const schema = priorityEditor.render().values.find((value) =>
+  Array.isArray(value) && value.some((field) => field?.name === 'max_items'));
+assert.deepEqual(schema.find((field) => field.name === 'vma_first')?.selector, { boolean: {} });
+assert.equal(formData().vma_first, false, 'saved dashboards keep their existing order by default');
+assert.match(priorityEditor._computeHelper(priorityField), /filter.*sort.*group/i);
+priorityEditor.hass = { ...card.hass, language: 'sv-SE' };
+assert.match(priorityEditor._computeLabel(priorityField), /VMA/);
+assert.match(priorityEditor._computeHelper(priorityField), /filter.*sort.*grupper/i);
+
+let emitted;
+priorityEditor.addEventListener('config-changed', (event) => { emitted = event.detail.config; });
+const preview = new Card();
+preview.hass = card.hass;
+for (const enabled of [true, false]) {
+  priorityEditor._valueChanged({ detail: { value: { vma_first: enabled } } });
+  assert.deepEqual(emitted, { ...savedOrder, vma_first: enabled });
+  priorityEditor.setConfig(emitted);
+  assert.equal(formData().vma_first, enabled);
+  preview.setConfig(emitted);
+  assert.deepEqual(preview._visibleAlerts().map((item) => item.identifier), [enabled ? 'vma-1' : 'news-1']);
+}
+
 const editor = new Editor();
 editor.hass = card.hass;
 editor.setConfig({ ...card.config, custom_setting: 'keep' });

@@ -117,7 +117,11 @@ group_by: none
 max_items: 10
 ```
 
-The source chips switch the visible feed without changing the integration filters. Card-level source, severity, and area filters are available in the editor. When content is grouped by source, groups are shown in priority order: **VMA, News, Notices**. Leaving the icon override blank uses a source-specific icon.
+The source chips switch the visible feed without changing the integration settings. Each count includes items that match the card's source, severity and area filters before the display limit. A dash means a count is unavailable. **All** counts the readable sources. The card indicates when additional matches are hidden. Set `max_items: 0` to see every match.
+
+With **Prioritize VMA alerts** (`vma_first: true`), matching VMA alerts get the available slots first. For example, with one slot an older VMA can appear ahead of a newer article. Your chosen sort order still applies within VMA and within the other items. Filters and the selected chip always apply. Leave priority off to keep the previous behavior.
+
+Grouping applies to the selected rows. Source groups appear in the order **VMA, News, Notices**. Leaving the icon override blank uses a source-specific icon.
 
 ### Reading the feed status
 

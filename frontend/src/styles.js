@@ -272,7 +272,8 @@ export const styles = css`
     font-size: 0.9em;
     white-space: nowrap;
   }
-  .empty {
+  .item-limit { font-size: .9em; font-variant-numeric: tabular-nums; }
+  .item-limit, .empty {
     color: var(--secondary-text-color);
     padding: 8px var(--kris-alert-outer-padding, 0px);
   }
