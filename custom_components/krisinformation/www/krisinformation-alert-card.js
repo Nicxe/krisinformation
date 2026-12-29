@@ -898,6 +898,11 @@ var fields = {
 	notices: "notices_entity"
 };
 var sourceId = (config, source) => config?.[fields[source]];
+function sensorEnvironment(state) {
+	if (!state || ["unavailable", "unknown"].includes(state.state)) return void 0;
+	const value = state.attributes?.environment;
+	return ["production", "test"].includes(value) ? value : void 0;
+}
 function sourceStatus(state, source) {
 	if (!state) return "missing";
 	if (state.state === "unknown" || state.state === "unavailable") return state.state;
@@ -909,16 +914,19 @@ function sourceStatus(state, source) {
 var HealthReader = class {
 	#timer;
 	#key;
-	#unsupported = false;
 	reset() {
 		clearTimeout(this.#timer);
 		this.#key = null;
-		this.#unsupported = false;
 	}
 	update(card) {
-		if (!card.isConnected || !card.config || !card.hass?.callWS || this.#unsupported) return;
-		const ids = [...new Set(Object.values(fields).map((field) => card.config[field]).filter((id) => id && card.hass.states?.[id] && card.hass.entities?.[id]?.platform === "krisinformation"))];
-		const key = JSON.stringify([card.hass.user?.id, ids]);
+		if (!card.isConnected || !card.config) return;
+		const ids = !card.hass?.callWS ? [] : [...new Set(Object.values(fields).map((field) => card.config[field]).filter((id) => id && card.hass.states?.[id] && card.hass.entities?.[id]?.platform === "krisinformation"))];
+		const key = JSON.stringify([card.hass?.user?.id, ids.map((id) => [
+			id,
+			card.hass.entities[id].config_entry_id,
+			card.hass.entities[id].device_id,
+			sensorEnvironment(card.hass.states[id])
+		])]);
 		if (this.#key?.value === key) return;
 		this.reset();
 		card._health = {};
@@ -933,14 +941,16 @@ var HealthReader = class {
 					entity_ids: ids
 				});
 				if (this.#key !== token) return;
-				card._health = result || {};
+				card._health = Object.fromEntries(ids.flatMap((id) => {
+					const observation = result?.[id];
+					const current = sensorEnvironment(card.hass.states?.[id]);
+					if (!observation || current && observation.environment !== current) return [];
+					return [[id, observation]];
+				}));
 			} catch (error) {
 				if (this.#key !== token) return;
 				card._health = {};
-				if (error?.code === "unknown_command") {
-					this.#unsupported = true;
-					return;
-				}
+				if (error?.code === "unknown_command") return;
 			}
 			this.#timer = setTimeout(refresh, 6e4);
 		};
@@ -1302,7 +1312,7 @@ var KrisinformationAlertCard = class extends i {
 		super.connectedCallback();
 		this._reader.update(this);
 	}
-	updated() {
+	willUpdate() {
 		this._reader.update(this);
 	}
 	setConfig(config) {
@@ -1476,13 +1486,13 @@ var KrisinformationAlertCard = class extends i {
 	}
 	_environment(source, item) {
 		const id = sourceId(this.config, source);
-		const values = [
-			this.hass.states?.[id]?.attributes?.environment,
-			this._health?.[id]?.environment,
-			item?.environment
-		];
-		if (values.includes("test") || item?.status === "Test") return "test";
-		return values.includes("production") ? "production" : "unknown_environment";
+		const env = sensorEnvironment(this.hass.states?.[id]);
+		const observed = this._health?.[id]?.environment;
+		const row = item?.environment;
+		if (env && row && env !== row) return "unknown_environment";
+		if (item?.status === "Test") return env === "production" ? "unknown_environment" : "test";
+		const value = env || row || observed;
+		return ["test", "production"].includes(value) ? value : "unknown_environment";
 	}
 	_sourceStatus(source) {
 		const status = this._status(source);
@@ -1838,10 +1848,10 @@ var KrisinformationAlertCard = class extends i {
 		if (!changed.has("hass") || changed.size > 1) return true;
 		const previous = changed.get("hass");
 		if (!previous || !this.hass) return true;
-		if (this._dateProfileKey(previous) !== this._dateProfileKey() || previous.user?.id !== this.hass.user?.id) return true;
+		if (this._dateProfileKey(previous) !== this._dateProfileKey() || previous.user?.id !== this.hass.user?.id || Boolean(previous.callWS) !== Boolean(this.hass.callWS)) return true;
 		return this._configuredSources().some((source) => {
 			const id = sourceId(this.config, source);
-			return previous.states?.[id] !== this.hass.states?.[id] || previous.entities?.[id]?.platform !== this.hass.entities?.[id]?.platform;
+			return previous.states?.[id] !== this.hass.states?.[id] || previous.entities?.[id] !== this.hass.entities?.[id];
 		});
 	}
 	_t(key) {

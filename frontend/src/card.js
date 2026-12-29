@@ -2,7 +2,7 @@ import { LitElement, html } from 'lit';
 import { normalizeCapAlerts, normalizeContentItems } from './normalize.js';
 import { performAction } from './actions.js';
 import { RowGestures } from './gestures.js';
-import { HealthReader, sourceId, sourceStatus } from './status.js';
+import { HealthReader, sensorEnvironment, sourceId, sourceStatus } from './status.js';
 import { migrateConfig, selectEntities } from './config.js';
 import { styles } from './styles.js';
 
@@ -25,7 +25,8 @@ export class KrisinformationAlertCard extends LitElement {
     this._reader.update(this);
   }
 
-  updated() {
+  willUpdate() {
+    // Invalidate the previous source's timestamp before painting the new state.
     this._reader.update(this);
   }
 
@@ -250,11 +251,13 @@ export class KrisinformationAlertCard extends LitElement {
 
   _environment(source, item) {
     const id = sourceId(this.config, source);
-    const env = this.hass.states?.[id]?.attributes?.environment;
+    const env = sensorEnvironment(this.hass.states?.[id]);
     const observed = this._health?.[id]?.environment;
-    const values = [env, observed, item?.environment];
-    if (values.includes('test') || item?.status === 'Test') return 'test';
-    return values.includes('production') ? 'production' : 'unknown_environment';
+    const row = item?.environment;
+    if (env && row && env !== row) return 'unknown_environment';
+    if (item?.status === 'Test') return env === 'production' ? 'unknown_environment' : 'test';
+    const value = env || row || observed;
+    return ['test', 'production'].includes(value) ? value : 'unknown_environment';
   }
 
   _sourceStatus(source) {
@@ -628,12 +631,13 @@ export class KrisinformationAlertCard extends LitElement {
     const previous = changed.get('hass');
     if (!previous || !this.hass) return true;
     if (this._dateProfileKey(previous) !== this._dateProfileKey() ||
-        previous.user?.id !== this.hass.user?.id) return true;
+        previous.user?.id !== this.hass.user?.id ||
+        Boolean(previous.callWS) !== Boolean(this.hass.callWS)) return true;
     // HA replaces state objects on changes. Skip normalization for unrelated updates.
     return this._configuredSources().some((source) => {
       const id = sourceId(this.config, source);
       return previous.states?.[id] !== this.hass.states?.[id] ||
-        previous.entities?.[id]?.platform !== this.hass.entities?.[id]?.platform;
+        previous.entities?.[id] !== this.hass.entities?.[id];
     });
   }
 
