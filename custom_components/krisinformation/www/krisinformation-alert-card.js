@@ -681,7 +681,9 @@ function normalizeCapAlerts(alerts, language) {
 			published: timestamp(alert.published, alert.sent, info.effective, info.onset),
 			headline: text(info.headline),
 			description,
-			details: text(info.details) || [description, instruction].filter(Boolean).join("\n\n"),
+			instruction,
+			environment: text(alert.environment),
+			details: text(info.details),
 			identifier: text(alert.identifier),
 			incident_id: text(alert.incident_id),
 			...normalizeLinks(info.links || alert.links, info.web || info.web_url || alert.url),
@@ -693,7 +695,7 @@ function normalizeCapAlerts(alerts, language) {
 			urgency: text(info.urgency) || null,
 			certainty: text(info.certainty) || null
 		};
-	}).filter((item) => item.identifier || item.headline || item.event || item.area || item.details || item.severity !== "Unknown" || item.links.length);
+	}).filter((item) => item.identifier || item.headline || item.event || item.area || item.details || item.description || item.instruction || item.severity !== "Unknown" || item.links.length);
 }
 function pickInfo(info, langPref) {
 	if (!Array.isArray(info)) return isRecord(info) ? info : null;
@@ -889,6 +891,110 @@ var RowGestures = class {
 		this.#pending.clear();
 	}
 };
+// src/status.js
+var fields = {
+	vma: "entity",
+	news: "news_entity",
+	notices: "notices_entity"
+};
+var sourceId = (config, source) => config?.[fields[source]];
+function sourceStatus(state, source) {
+	if (!state) return "missing";
+	if (state.state === "unknown" || state.state === "unavailable") return state.state;
+	const items = state.attributes?.[source === "vma" ? "alerts" : "items"];
+	if (!Array.isArray(items) || items.some((item) => !item || typeof item !== "object" || Array.isArray(item))) return "invalid";
+	if (!items.length && (state.state === "on" || Number(state.state) > 0)) return "invalid";
+	return items.length ? "available" : "empty";
+}
+var HealthReader = class {
+	#timer;
+	#key;
+	#unsupported = false;
+	reset() {
+		clearTimeout(this.#timer);
+		this.#key = null;
+		this.#unsupported = false;
+	}
+	update(card) {
+		if (!card.isConnected || !card.config || !card.hass?.callWS || this.#unsupported) return;
+		const ids = [...new Set(Object.values(fields).map((field) => card.config[field]).filter((id) => id && card.hass.states?.[id] && card.hass.entities?.[id]?.platform === "krisinformation"))];
+		const key = JSON.stringify([card.hass.user?.id, ids]);
+		if (this.#key?.value === key) return;
+		this.reset();
+		card._health = {};
+		const token = { value: key };
+		this.#key = token;
+		if (!ids.length) return;
+		const refresh = async () => {
+			if (!card.isConnected || this.#key !== token) return;
+			if (!document.hidden) try {
+				const result = await card.hass.callWS({
+					type: "krisinformation/card_health",
+					entity_ids: ids
+				});
+				if (this.#key !== token) return;
+				card._health = result || {};
+			} catch (error) {
+				if (this.#key !== token) return;
+				card._health = {};
+				if (error?.code === "unknown_command") {
+					this.#unsupported = true;
+					return;
+				}
+			}
+			this.#timer = setTimeout(refresh, 6e4);
+		};
+		refresh();
+	}
+};
+// src/config.js
+function migrateConfig(config) {
+	const next = { ...config };
+	for (const [legacy, current] of [["show_areas", "show_area"], ["show_description", "show_details"]]) if (next[current] === void 0 && next[legacy] !== void 0) next[current] = next[legacy];
+	return next;
+}
+function sourceField(entry, attributes) {
+	const alerts = Array.isArray(attributes?.alerts);
+	if (alerts === Array.isArray(attributes?.items)) return null;
+	if (alerts) return entry.translation_key ? null : "entity";
+	if (entry.translation_key === "news") return "news_entity";
+	if (entry.translation_key === "notices") return "notices_entity";
+	const item = attributes.items[0];
+	if (!item || typeof item !== "object") return null;
+	const news = "published" in item || "sender_name" in item;
+	if (news === ("notice_type" in item || "is_smhi_weather_warning" in item)) return null;
+	return news ? "news_entity" : "notices_entity";
+}
+function selectEntities(hass, entities, entitiesFallback) {
+	const empty = {
+		entity: "",
+		news_entity: "",
+		notices_entity: ""
+	};
+	const selected = { ...empty };
+	const lists = [entities, entitiesFallback].filter(Array.isArray);
+	const ids = new Set(lists.length ? lists.flat() : Object.keys(hass?.states || {}));
+	const owners = /* @__PURE__ */ new Set();
+	for (const id of ids) {
+		if (typeof id !== "string" || !id.startsWith("sensor.")) continue;
+		const entry = hass?.entities?.[id];
+		if (entry?.platform !== "krisinformation" || entry.hidden || entry.disabled_by) continue;
+		const device = hass.devices?.[entry.device_id];
+		const entries = [
+			entry.config_entry_id,
+			device?.config_entry_id,
+			...Array.isArray(device?.config_entries) ? device.config_entries : []
+		].filter((value) => typeof value === "string" && value.length);
+		if (!entries.length) owners.add(`device:${entry.device_id || id}`);
+		for (const owner of entries) owners.add(`entry:${owner}`);
+		if (owners.size > 1) return empty;
+		const field = sourceField(entry, hass.states?.[id]?.attributes);
+		if (!field) continue;
+		if (selected[field]) return empty;
+		selected[field] = id;
+	}
+	return selected;
+}
 // src/styles.js
 var styles = i$3`
   :host {
@@ -924,6 +1030,41 @@ var styles = i$3`
   /* Group wrappers otherwise bypass the flex gap between individual items. */
   .area-group > .alert + .alert {
     margin-top: var(--kris-alert-item-gap, 8px);
+  }
+  .source-statuses {
+    display: grid;
+    gap: 5px;
+    margin-bottom: 10px;
+    font-size: .86em;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .source-status, .message-kind {
+    display: flex;
+    align-items: baseline;
+    gap: 3px 8px;
+    flex-wrap: wrap;
+  }
+  .source-status:not([data-status="available"]):not([data-status="empty"]) {
+    border-inline-start: 3px solid var(--warning-color, #b45d00);
+    padding-inline-start: 8px;
+  }
+  .environment, .message-kind { font-weight: 600; }
+  .test, .unknown_environment {
+    border: 1px solid currentColor;
+    border-radius: 4px;
+    padding-inline: 5px;
+    text-transform: uppercase;
+    font-size: .9em;
+  }
+  .checked, .issuer { color: var(--secondary-text-color); }
+  .checked { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+  .message-kind, .issuer { font-size: .88em; }
+  .advice {
+    border-inline-start: 3px solid var(--kris-accent);
+    padding-inline-start: 8px;
+    margin-block: 4px;
+    line-height: 1.45;
   }
   .source-filter {
     display: flex;
@@ -972,7 +1113,7 @@ var styles = i$3`
   }
   .alert {
     display: grid;
-    grid-template-columns: auto 1fr;
+    grid-template-columns: auto minmax(0, 1fr);
     gap: 12px;
     align-items: start;
     padding: 12px;
@@ -1033,10 +1174,10 @@ var styles = i$3`
     flex-direction: column;
     gap: 4px;
     min-width: 0;
-  }
-  .content {
+    overflow-wrap: anywhere;
     align-self: stretch;
   }
+  .content:only-of-type { grid-column: 1 / -1; }
   /* In compact layout, don't stretch the content; let the grid center it precisely */
   .content.compact {
     align-self: center;
@@ -1049,9 +1190,8 @@ var styles = i$3`
   }
   .headline {
     font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
     flex: 1 1 auto;
     min-width: 0;
   }
@@ -1070,7 +1210,7 @@ var styles = i$3`
   /* In compact mode, apply a tiny optical offset so the text looks centered */
   .headline.compact {
     transform: translateY(var(--kris-alert-compact-title-offset, 2px));
-    line-height: 1;
+    line-height: 1.35;
   }
   .meta {
     color: var(--secondary-text-color);
@@ -1134,6 +1274,10 @@ var styles = i$3`
   }
 
   @media (max-width: 480px) {
+    .title { flex-wrap: wrap; align-items: baseline; }
+    .headline { flex-basis: 100%; }
+    .checked { margin-inline-start: 0; width: 100%; }
+    .source-filter { flex-wrap: wrap; }
     .alert { gap: 9px; padding: 11px 10px; }
     .icon { width: 28px; height: 28px; }
     .source-filter { margin-inline: -2px; padding-inline: 2px; }
@@ -1147,21 +1291,38 @@ var KrisinformationAlertCard = class extends i {
 		config: {},
 		_expanded: {},
 		_activeSource: {},
-		_actionError: { state: true }
+		_actionError: { state: true },
+		_health: { state: true }
 	};
 	static styles = styles;
 	_gestures = new RowGestures();
+	_reader = new HealthReader();
+	connectedCallback() {
+		super.connectedCallback();
+		this._reader.update(this);
+	}
+	updated() {
+		this._reader.update(this);
+	}
 	setConfig(config) {
-		if (!config?.entity && !config?.news_entity && !config?.notices_entity) throw new Error("You must specify at least one Krisinformation entity.");
+		const emptyStub = [
+			"entity",
+			"news_entity",
+			"notices_entity"
+		].every((key) => config?.[key] === "");
+		if (!config?.entity && !config?.news_entity && !config?.notices_entity && !emptyStub) throw new Error("You must specify at least one Krisinformation entity.");
 		const normalized = this._normalizeConfig(config);
+		this._reader.reset();
 		this._gestures.clear();
 		this._actionError = null;
+		this._health = {};
 		this.config = normalized;
 		this._expanded = {};
 		this._activeSource = "all";
 	}
 	disconnectedCallback() {
 		super.disconnectedCallback();
+		this._reader.reset();
 		this._gestures.clear();
 	}
 	getCardSize() {
@@ -1185,10 +1346,13 @@ var KrisinformationAlertCard = class extends i {
 			min_rows: 1
 		};
 	}
+	_status(source) {
+		return sourceStatus(this.hass?.states?.[sourceId(this.config, source)], source);
+	}
 	_alerts() {
 		if (!this.hass || !this.config) return [];
 		const combined = [];
-		if (this.config.entity) {
+		if (this._status("vma") === "available") {
 			const stateObj = this.hass.states?.[this.config.entity];
 			const raw = stateObj ? stateObj.attributes?.alerts || [] : [];
 			combined.push(...normalizeCapAlerts(raw, this.hass.language || this.hass.locale?.language).map((item) => ({
@@ -1197,12 +1361,12 @@ var KrisinformationAlertCard = class extends i {
 				_entity_id: this.config.entity
 			})));
 		}
-		if (this.config.news_entity) {
+		if (this._status("news") === "available") {
 			const stateObj = this.hass.states?.[this.config.news_entity];
 			const raw = stateObj ? stateObj.attributes?.items || [] : [];
 			combined.push(...normalizeContentItems(raw, "news", this.config.news_entity, (key) => this._t(key)));
 		}
-		if (this.config.notices_entity) {
+		if (this._status("notices") === "available") {
 			const stateObj = this.hass.states?.[this.config.notices_entity];
 			const raw = stateObj ? stateObj.attributes?.items || [] : [];
 			combined.push(...normalizeContentItems(raw, "notices", this.config.notices_entity, (key) => this._t(key)));
@@ -1277,6 +1441,7 @@ var KrisinformationAlertCard = class extends i {
 	}
 	render() {
 		if (!this.hass || !this.config) return b``;
+		if (!this._configuredSources().length) return b`<ha-card><div class="empty">${this._t("configure")}</div></ha-card>`;
 		const primaryEntity = this.config.entity || this.config.news_entity || this.config.notices_entity;
 		const stateObj = this.hass.states?.[primaryEntity];
 		const t = this._t.bind(this);
@@ -1284,9 +1449,36 @@ var KrisinformationAlertCard = class extends i {
 		return b`
       <ha-card header=${this._showHeader() ? this.config.title || stateObj?.attributes?.friendly_name || "Krisinformation" : void 0}>
         ${this._actionError ? b`<div class="action-error" role="alert">${this._actionError}</div>` : null}
+        <div class="source-statuses" role="status">
+          ${this._configuredSources().map((source) => this._sourceStatus(source))}
+        </div>
         ${this._sourceFilterTemplate()}
-        ${alerts.length === 0 ? b`<div class="empty">${t("no_items")}</div>` : b`<div class="alerts">${this._renderGrouped(alerts)}</div>`}
+        ${alerts.length === 0 ? this._alerts().some((item) => this._activeSource === "all" || this._activeSource === item.source_type) ? b`<div class="empty filtered">${t("filtered")}</div>` : null : b`<div class="alerts">${this._renderGrouped(alerts)}</div>`}
       </ha-card>
+    `;
+	}
+	_environment(source, item) {
+		const id = sourceId(this.config, source);
+		const values = [
+			this.hass.states?.[id]?.attributes?.environment,
+			this._health?.[id]?.environment,
+			item?.environment
+		];
+		if (values.includes("test") || item?.status === "Test") return "test";
+		return values.includes("production") ? "production" : "unknown_environment";
+	}
+	_sourceStatus(source) {
+		const status = this._status(source);
+		const t = (key) => this._t(key);
+		const success = this._health?.[sourceId(this.config, source)]?.last_success_at;
+		const env = source === "vma" ? this._environment(source) : null;
+		return b`
+      <div class="source-status" data-source=${source} data-status=${status}>
+        <strong>${t(source)}</strong>
+        ${env ? b`<span class="environment ${env}">${t(env)}</span>` : null}
+        <span>${t(status === "empty" && source === "vma" ? "no_alerts" : status)}</span>
+        ${this._parseDate(success) ? b`<span class="checked">${t("checked")} ${this._fmtTs(success)}</span>` : null}
+      </div>
     `;
 	}
 	_sourceFilterTemplate() {
@@ -1311,7 +1503,7 @@ var KrisinformationAlertCard = class extends i {
 			}}
             >
               <span>${this._t(source)}</span>
-              <span class="source-count">${count}</span>
+              <span class="source-count">${source !== "all" && !["available", "empty"].includes(this._status(source)) ? "—" : count}</span>
             </button>
           `;
 		})}
@@ -1370,7 +1562,14 @@ var KrisinformationAlertCard = class extends i {
 		};
 		const headline = item.headline || item.event || "";
 		const description = item.description || "";
-		const detailsText = String(item.details || description || "");
+		const vma = sourceType === "vma";
+		const advice = vma && this.config.show_details !== false ? item.instruction || description : "";
+		const detailsText = vma ? [...new Set([description, item.details].filter((text) => text && text !== advice && text !== headline))].join("\n\n") : item.details || description || "";
+		const kind = {
+			Alert: "alert_kind",
+			Update: "update_kind",
+			Cancel: "cancel_kind"
+		}[item.msgType];
 		metaFields.text = this.config.show_details !== false && (detailsText.trim() || item.links?.length) ? b`
           ${detailsText ? b`<div class="details-text">${detailsText}</div>` : null}
           ${item.links?.map((link) => b`
@@ -1422,9 +1621,16 @@ var KrisinformationAlertCard = class extends i {
         ></button>
         ${showIcon ? b`<div class="icon-col ${isCompact ? "compact" : ""}">${this._iconTemplate(item)}</div>` : b``}
         <div class="content ${isCompact ? "compact" : ""}">
+          ${vma ? b`
+            <div class="message-kind">
+              <strong>${t(this._environment("vma", item))}</strong>
+              ${item.status === "Exercise" ? b`<strong>${t("exercise")}</strong>` : null}
+              <span>${kind ? t(kind) : t("unknown_kind")}</span>
+            </div>
+          ` : null}
           <div class="title">
             ${this._configuredSources().length > 1 ? b`<span class="source-badge">${t(sourceType)}</span>` : b``}
-            <div class="headline ${isCompact ? "compact" : ""}">${headline || description || item.area || item.areas || ""}</div>
+            <div class="headline ${isCompact ? "compact" : ""}">${headline || (advice === description ? t("vma") : description) || item.area || item.areas || ""}</div>
             ${showToggle ? b`
               <div class="toggle-col ${isCompact ? "compact" : ""}">
                 <button type="button" class="details-toggle compact"
@@ -1434,6 +1640,8 @@ var KrisinformationAlertCard = class extends i {
               </div>
             ` : b``}
           </div>
+          ${vma ? b`<div class="issuer">${t("issuer")} ${item.senderName || item.source || t("unknown")}</div>` : null}
+          ${advice ? b`<div class="advice"><strong>${t(item.instruction ? "advice" : "message")}</strong> ${advice}</div>` : null}
           ${inlineParts.length > 0 ? b`<div class="meta">${inlineParts}</div>` : b``}
           ${inlineTextBlock ? b`<div class="details">${inlineTextBlock}</div>` : b``}
           ${hasDetailsContent ? b`
@@ -1568,21 +1776,28 @@ var KrisinformationAlertCard = class extends i {
 		} else dateText = day.format(date);
 		return `${dateText}, ${time.format(date)}`;
 	}
-	_dateProfileKey() {
-		const { language, date_format, time_format, time_zone } = this.hass?.locale || {};
+	_dateProfileKey(hass = this.hass) {
+		const { language, date_format, time_format, time_zone } = hass?.locale || {};
 		return JSON.stringify([
-			this.hass?.language,
+			hass?.language,
 			language,
 			date_format,
 			time_format,
 			time_zone,
-			this.hass?.config?.time_zone
+			hass?.config?.time_zone
 		]);
 	}
 	_formatDateParts(date, locale, dateOptions, timeOptions) {
-		const safeTimeOptions = timeOptions ? { ...timeOptions } : null;
+		const timeZone = this.hass?.locale?.time_zone === "server" ? this.hass.config?.time_zone : void 0;
+		const safeTimeOptions = timeOptions ? {
+			...timeOptions,
+			timeZone
+		} : null;
 		if (safeTimeOptions && !Object.prototype.hasOwnProperty.call(safeTimeOptions, "hour12")) safeTimeOptions.hour12 = false;
-		const dateStr = dateOptions ? new Intl.DateTimeFormat(locale, dateOptions).format(date) : "";
+		const dateStr = dateOptions ? new Intl.DateTimeFormat(locale, {
+			...dateOptions,
+			timeZone
+		}).format(date) : "";
 		const timeStr = safeTimeOptions ? new Intl.DateTimeFormat(locale, safeTimeOptions).format(date) : "";
 		if (dateStr && timeStr) return `${dateStr} ${timeStr}`;
 		return dateStr || timeStr || "";
@@ -1605,35 +1820,14 @@ var KrisinformationAlertCard = class extends i {
 		return this.config?.show_header !== false;
 	}
 	shouldUpdate(changed) {
-		if ([
-			"config",
-			"_actionError",
-			"_expanded",
-			"_activeSource"
-		].some((key) => changed.has(key))) return true;
-		if (changed.has("hass")) {
-			const alerts = this._alerts();
-			const key = this._dateProfileKey() + JSON.stringify(alerts?.map((m) => [
-				m.severity,
-				m.area || m.areas,
-				m.sent,
-				m.published,
-				m.event,
-				m.headline,
-				m.description,
-				m.details,
-				m.links,
-				m.identifier,
-				m.incident_id,
-				m.source_type
-			]));
-			if (this._lastKey !== key) {
-				this._lastKey = key;
-				return true;
-			}
-			return false;
-		}
-		return true;
+		if (!changed.has("hass") || changed.size > 1) return true;
+		const previous = changed.get("hass");
+		if (!previous || !this.hass) return true;
+		if (this._dateProfileKey(previous) !== this._dateProfileKey() || previous.user?.id !== this.hass.user?.id) return true;
+		return this._configuredSources().some((source) => {
+			const id = sourceId(this.config, source);
+			return previous.states?.[id] !== this.hass.states?.[id] || previous.entities?.[id]?.platform !== this.hass.entities?.[id]?.platform;
+		});
 	}
 	_t(key) {
 		const lang = (this.hass?.language || this.hass?.locale?.language || "en").toLowerCase();
@@ -1641,7 +1835,26 @@ var KrisinformationAlertCard = class extends i {
 			en: {
 				confirm_action: "Run action",
 				action_failed: "Action failed. Check the action, target, confirmation settings and your permissions.",
-				no_alerts: "No alerts",
+				no_alerts: "No matching active alerts",
+				test: "Test feed",
+				production: "Live feed",
+				unknown_environment: "Unknown environment",
+				available: "Available",
+				empty: "No items",
+				missing: "Sensor missing. Check card settings.",
+				unavailable: "Cannot check this feed",
+				invalid: "Invalid sensor data",
+				filtered: "No matches. Check the filters in card settings.",
+				configure: "Choose a sensor in the card editor.",
+				checked: "Last successful check",
+				exercise: "Exercise",
+				alert_kind: "Alert",
+				update_kind: "Update",
+				cancel_kind: "Cancellation",
+				unknown_kind: "Unknown message type",
+				issuer: "Issued by",
+				advice: "Advice",
+				message: "Message",
 				no_items: "No current information",
 				all: "All",
 				vma: "VMA",
@@ -1661,7 +1874,26 @@ var KrisinformationAlertCard = class extends i {
 			sv: {
 				confirm_action: "Kör åtgärden",
 				action_failed: "Åtgärden misslyckades. Kontrollera åtgärd, mål, bekräftelse och behörigheter.",
-				no_alerts: "Inga varningar",
+				no_alerts: "Inga aktiva VMA i urvalet",
+				test: "Testflöde",
+				production: "Ordinarie flöde",
+				unknown_environment: "Okänd miljö",
+				available: "Tillgänglig",
+				empty: "Inga poster",
+				missing: "Sensorn saknas. Kontrollera kortets inställningar.",
+				unavailable: "Källan kan inte kontrolleras",
+				invalid: "Ogiltiga sensordata",
+				filtered: "Inga träffar. Kontrollera filtren i kortets inställningar.",
+				configure: "Välj en sensor i kortets redigerare.",
+				checked: "Senaste lyckade kontroll",
+				exercise: "Övning",
+				alert_kind: "Varning",
+				update_kind: "Uppdatering",
+				cancel_kind: "Avlysning",
+				unknown_kind: "Okänd meddelandetyp",
+				issuer: "Utfärdare",
+				advice: "Råd",
+				message: "Meddelande",
 				no_items: "Ingen aktuell information",
 				all: "Alla",
 				vma: "VMA",
@@ -1682,8 +1914,7 @@ var KrisinformationAlertCard = class extends i {
 		return (dict[lang.split("-")[0]] || dict.en)[key] || key;
 	}
 	_normalizeConfig(config) {
-		const normalized = { ...config };
-		if (normalized.show_areas !== void 0 && normalized.show_area === void 0) normalized.show_area = normalized.show_areas;
+		const normalized = migrateConfig(config);
 		if (normalized.show_header === void 0) normalized.show_header = true;
 		if (normalized.show_source_filter === void 0) normalized.show_source_filter = true;
 		if (normalized.show_icon === void 0) normalized.show_icon = true;
@@ -1707,8 +1938,6 @@ var KrisinformationAlertCard = class extends i {
 		if (normalized.show_severity === void 0) normalized.show_severity = true;
 		if (normalized.show_sent === void 0) normalized.show_sent = true;
 		if (normalized.show_details === void 0) normalized.show_details = true;
-		if (normalized.show_details === void 0 && normalized.show_description !== void 0) normalized.show_details = normalized.show_description;
-		if (Object.prototype.hasOwnProperty.call(normalized, "show_description")) delete normalized.show_description;
 		if (Object.prototype.hasOwnProperty.call(normalized, "hide_when_empty")) delete normalized.hide_when_empty;
 		if (normalized.show_border === void 0) normalized.show_border = true;
 		if (!Array.isArray(normalized.meta_order) || normalized.meta_order.length === 0) normalized.meta_order = [
@@ -1728,17 +1957,9 @@ var KrisinformationAlertCard = class extends i {
 	static getConfigElement() {
 		return document.createElement("krisinformation-alert-card-editor");
 	}
-	static getStubConfig(hass, entities) {
-		const candidates = entities || Object.keys(hass?.states || {});
-		const hasAttribute = (entityId, attribute) => Array.isArray(hass?.states?.[entityId]?.attributes?.[attribute]);
-		const vmaEntity = candidates.find((entityId) => hasAttribute(entityId, "alerts")) || "";
-		const contentEntities = candidates.filter((entityId) => hasAttribute(entityId, "items"));
-		const newsEntity = contentEntities.find((entityId) => entityId.endsWith("_news")) || "";
-		const noticesEntity = contentEntities.find((entityId) => entityId.endsWith("_notices")) || "";
+	static getStubConfig(hass, entities, entitiesFallback) {
 		return {
-			entity: vmaEntity || (!newsEntity && !noticesEntity ? candidates.find((entityId) => entityId?.startsWith("sensor.")) || "" : ""),
-			news_entity: newsEntity,
-			notices_entity: noticesEntity,
+			...selectEntities(hass, entities, entitiesFallback),
 			title: "",
 			show_header: true,
 			show_source_filter: true,
@@ -1862,7 +2083,7 @@ var KrisinformationAlertCardEditor = class extends i {
     }
   `;
 	setConfig(config) {
-		this._config = config;
+		this._config = migrateConfig(config);
 	}
 	render() {
 		if (!this.hass || !this._config) return b``;

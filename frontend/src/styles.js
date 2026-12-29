@@ -35,6 +35,41 @@ export const styles = css`
   .area-group > .alert + .alert {
     margin-top: var(--kris-alert-item-gap, 8px);
   }
+  .source-statuses {
+    display: grid;
+    gap: 5px;
+    margin-bottom: 10px;
+    font-size: .86em;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .source-status, .message-kind {
+    display: flex;
+    align-items: baseline;
+    gap: 3px 8px;
+    flex-wrap: wrap;
+  }
+  .source-status:not([data-status="available"]):not([data-status="empty"]) {
+    border-inline-start: 3px solid var(--warning-color, #b45d00);
+    padding-inline-start: 8px;
+  }
+  .environment, .message-kind { font-weight: 600; }
+  .test, .unknown_environment {
+    border: 1px solid currentColor;
+    border-radius: 4px;
+    padding-inline: 5px;
+    text-transform: uppercase;
+    font-size: .9em;
+  }
+  .checked, .issuer { color: var(--secondary-text-color); }
+  .checked { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+  .message-kind, .issuer { font-size: .88em; }
+  .advice {
+    border-inline-start: 3px solid var(--kris-accent);
+    padding-inline-start: 8px;
+    margin-block: 4px;
+    line-height: 1.45;
+  }
   .source-filter {
     display: flex;
     gap: 6px;
@@ -82,7 +117,7 @@ export const styles = css`
   }
   .alert {
     display: grid;
-    grid-template-columns: auto 1fr;
+    grid-template-columns: auto minmax(0, 1fr);
     gap: 12px;
     align-items: start;
     padding: 12px;
@@ -143,10 +178,10 @@ export const styles = css`
     flex-direction: column;
     gap: 4px;
     min-width: 0;
-  }
-  .content {
+    overflow-wrap: anywhere;
     align-self: stretch;
   }
+  .content:only-of-type { grid-column: 1 / -1; }
   /* In compact layout, don't stretch the content; let the grid center it precisely */
   .content.compact {
     align-self: center;
@@ -159,9 +194,8 @@ export const styles = css`
   }
   .headline {
     font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
     flex: 1 1 auto;
     min-width: 0;
   }
@@ -180,7 +214,7 @@ export const styles = css`
   /* In compact mode, apply a tiny optical offset so the text looks centered */
   .headline.compact {
     transform: translateY(var(--kris-alert-compact-title-offset, 2px));
-    line-height: 1;
+    line-height: 1.35;
   }
   .meta {
     color: var(--secondary-text-color);
@@ -244,6 +278,10 @@ export const styles = css`
   }
 
   @media (max-width: 480px) {
+    .title { flex-wrap: wrap; align-items: baseline; }
+    .headline { flex-basis: 100%; }
+    .checked { margin-inline-start: 0; width: 100%; }
+    .source-filter { flex-wrap: wrap; }
     .alert { gap: 9px; padding: 11px 10px; }
     .icon { width: 28px; height: 28px; }
     .source-filter { margin-inline: -2px; padding-inline: 2px; }

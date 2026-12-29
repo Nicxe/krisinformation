@@ -2,6 +2,8 @@ import { LitElement, html } from 'lit';
 import { normalizeCapAlerts, normalizeContentItems } from './normalize.js';
 import { performAction } from './actions.js';
 import { RowGestures } from './gestures.js';
+import { HealthReader, sourceId, sourceStatus } from './status.js';
+import { migrateConfig, selectEntities } from './config.js';
 import { styles } from './styles.js';
 
 export class KrisinformationAlertCard extends LitElement {
@@ -11,18 +13,32 @@ export class KrisinformationAlertCard extends LitElement {
     _expanded: {},
     _activeSource: {},
     _actionError: { state: true },
+    _health: { state: true },
   };
 
   static styles = styles;
   _gestures = new RowGestures();
+  _reader = new HealthReader();
+
+  connectedCallback() {
+    super.connectedCallback();
+    this._reader.update(this);
+  }
+
+  updated() {
+    this._reader.update(this);
+  }
 
   setConfig(config) {
-    if (!config?.entity && !config?.news_entity && !config?.notices_entity) {
+    const emptyStub = ['entity', 'news_entity', 'notices_entity'].every((key) => config?.[key] === '');
+    if (!config?.entity && !config?.news_entity && !config?.notices_entity && !emptyStub) {
       throw new Error('You must specify at least one Krisinformation entity.');
     }
     const normalized = this._normalizeConfig(config);
+    this._reader.reset();
     this._gestures.clear();
     this._actionError = null;
+    this._health = {};
     this.config = normalized;
     this._expanded = {};
     this._activeSource = 'all';
@@ -30,6 +46,7 @@ export class KrisinformationAlertCard extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this._reader.reset();
     this._gestures.clear();
   }
 
@@ -66,10 +83,14 @@ export class KrisinformationAlertCard extends LitElement {
     };
   }
 
+  _status(source) {
+    return sourceStatus(this.hass?.states?.[sourceId(this.config, source)], source);
+  }
+
   _alerts() {
     if (!this.hass || !this.config) return [];
     const combined = [];
-    if (this.config.entity) {
+    if (this._status('vma') === 'available') {
       const stateObj = this.hass.states?.[this.config.entity];
       const raw = stateObj ? stateObj.attributes?.alerts || [] : [];
       combined.push(...normalizeCapAlerts(raw, this.hass.language || this.hass.locale?.language).map((item) => ({
@@ -78,12 +99,12 @@ export class KrisinformationAlertCard extends LitElement {
         _entity_id: this.config.entity,
       })));
     }
-    if (this.config.news_entity) {
+    if (this._status('news') === 'available') {
       const stateObj = this.hass.states?.[this.config.news_entity];
       const raw = stateObj ? stateObj.attributes?.items || [] : [];
       combined.push(...normalizeContentItems(raw, 'news', this.config.news_entity, (key) => this._t(key)));
     }
-    if (this.config.notices_entity) {
+    if (this._status('notices') === 'available') {
       const stateObj = this.hass.states?.[this.config.notices_entity];
       const raw = stateObj ? stateObj.attributes?.items || [] : [];
       combined.push(...normalizeContentItems(raw, 'notices', this.config.notices_entity, (key) => this._t(key)));
@@ -179,6 +200,9 @@ export class KrisinformationAlertCard extends LitElement {
 
   render() {
     if (!this.hass || !this.config) return html``;
+    if (!this._configuredSources().length) {
+      return html`<ha-card><div class="empty">${this._t('configure')}</div></ha-card>`;
+    }
     const primaryEntity = this.config.entity || this.config.news_entity || this.config.notices_entity;
     const stateObj = this.hass.states?.[primaryEntity];
     const t = this._t.bind(this);
@@ -191,11 +215,40 @@ export class KrisinformationAlertCard extends LitElement {
     return html`
       <ha-card header=${header}>
         ${this._actionError ? html`<div class="action-error" role="alert">${this._actionError}</div>` : null}
+        <div class="source-statuses" role="status">
+          ${this._configuredSources().map((source) => this._sourceStatus(source))}
+        </div>
         ${this._sourceFilterTemplate()}
         ${alerts.length === 0
-          ? html`<div class="empty">${t('no_items')}</div>`
+          ? this._alerts().some((item) => this._activeSource === 'all' || this._activeSource === item.source_type)
+            ? html`<div class="empty filtered">${t('filtered')}</div>`
+            : null
           : html`<div class="alerts">${this._renderGrouped(alerts)}</div>`}
       </ha-card>
+    `;
+  }
+
+  _environment(source, item) {
+    const id = sourceId(this.config, source);
+    const env = this.hass.states?.[id]?.attributes?.environment;
+    const observed = this._health?.[id]?.environment;
+    const values = [env, observed, item?.environment];
+    if (values.includes('test') || item?.status === 'Test') return 'test';
+    return values.includes('production') ? 'production' : 'unknown_environment';
+  }
+
+  _sourceStatus(source) {
+    const status = this._status(source);
+    const t = (key) => this._t(key);
+    const success = this._health?.[sourceId(this.config, source)]?.last_success_at;
+    const env = source === 'vma' ? this._environment(source) : null;
+    return html`
+      <div class="source-status" data-source=${source} data-status=${status}>
+        <strong>${t(source)}</strong>
+        ${env ? html`<span class="environment ${env}">${t(env)}</span>` : null}
+        <span>${t(status === 'empty' && source === 'vma' ? 'no_alerts' : status)}</span>
+        ${this._parseDate(success) ? html`<span class="checked">${t('checked')} ${this._fmtTs(success)}</span>` : null}
+      </div>
     `;
   }
 
@@ -223,7 +276,7 @@ export class KrisinformationAlertCard extends LitElement {
               @click=${() => { this._activeSource = source; }}
             >
               <span>${this._t(source)}</span>
-              <span class="source-count">${count}</span>
+              <span class="source-count">${source !== 'all' && !['available', 'empty'].includes(this._status(source)) ? '—' : count}</span>
             </button>
           `;
         })}
@@ -301,7 +354,13 @@ export class KrisinformationAlertCard extends LitElement {
 
     const headline = item.headline || item.event || '';
     const description = item.description || '';
-    const detailsText = String(item.details || description || '');
+    const vma = sourceType === 'vma';
+    const advice = vma && this.config.show_details !== false
+      ? item.instruction || description : '';
+    const detailsText = vma
+      ? [...new Set([description, item.details].filter((text) => text && text !== advice && text !== headline))].join('\n\n')
+      : item.details || description || '';
+    const kind = { Alert: 'alert_kind', Update: 'update_kind', Cancel: 'cancel_kind' }[item.msgType];
     metaFields.text = (this.config.show_details !== false && (detailsText.trim() || item.links?.length))
       ? html`
           ${detailsText ? html`<div class="details-text">${detailsText}</div>` : null}
@@ -361,11 +420,18 @@ export class KrisinformationAlertCard extends LitElement {
         ></button>
         ${showIcon ? html`<div class="icon-col ${isCompact ? 'compact' : ''}">${this._iconTemplate(item)}</div>` : html``}
         <div class="content ${isCompact ? 'compact' : ''}">
+          ${vma ? html`
+            <div class="message-kind">
+              <strong>${t(this._environment('vma', item))}</strong>
+              ${item.status === 'Exercise' ? html`<strong>${t('exercise')}</strong>` : null}
+              <span>${kind ? t(kind) : t('unknown_kind')}</span>
+            </div>
+          ` : null}
           <div class="title">
             ${this._configuredSources().length > 1
               ? html`<span class="source-badge">${t(sourceType)}</span>`
               : html``}
-            <div class="headline ${isCompact ? 'compact' : ''}">${headline || description || (item.area || item.areas) || ''}</div>
+            <div class="headline ${isCompact ? 'compact' : ''}">${headline || (advice === description ? t('vma') : description) || (item.area || item.areas) || ''}</div>
             ${showToggle ? html`
               <div class="toggle-col ${isCompact ? 'compact' : ''}">
                 <button type="button" class="details-toggle compact"
@@ -375,6 +441,8 @@ export class KrisinformationAlertCard extends LitElement {
               </div>
             ` : html``}
           </div>
+          ${vma ? html`<div class="issuer">${t('issuer')} ${item.senderName || item.source || t('unknown')}</div>` : null}
+          ${advice ? html`<div class="advice"><strong>${t(item.instruction ? 'advice' : 'message')}</strong> ${advice}</div>` : null}
           ${inlineParts.length > 0 ? html`<div class="meta">${inlineParts}</div>` : html``}
           ${inlineTextBlock ? html`<div class="details">${inlineTextBlock}</div>` : html``}
           ${hasDetailsContent
@@ -495,20 +563,21 @@ export class KrisinformationAlertCard extends LitElement {
     return `${dateText}, ${time.format(date)}`;
   }
 
-  _dateProfileKey() {
-    const { language, date_format, time_format, time_zone } = this.hass?.locale || {};
+  _dateProfileKey(hass = this.hass) {
+    const { language, date_format, time_format, time_zone } = hass?.locale || {};
     return JSON.stringify([
-      this.hass?.language, language, date_format, time_format, time_zone, this.hass?.config?.time_zone,
+      hass?.language, language, date_format, time_format, time_zone, hass?.config?.time_zone,
     ]);
   }
 
   _formatDateParts(date, locale, dateOptions, timeOptions) {
-    const safeTimeOptions = timeOptions ? { ...timeOptions } : null;
+    const timeZone = this.hass?.locale?.time_zone === 'server' ? this.hass.config?.time_zone : undefined;
+    const safeTimeOptions = timeOptions ? { ...timeOptions, timeZone } : null;
     if (safeTimeOptions && !Object.prototype.hasOwnProperty.call(safeTimeOptions, 'hour12')) {
       safeTimeOptions.hour12 = false;
     }
     const dateStr = dateOptions
-      ? new Intl.DateTimeFormat(locale, dateOptions).format(date)
+      ? new Intl.DateTimeFormat(locale, { ...dateOptions, timeZone }).format(date)
       : '';
     const timeStr = safeTimeOptions
       ? new Intl.DateTimeFormat(locale, safeTimeOptions).format(date)
@@ -541,32 +610,17 @@ export class KrisinformationAlertCard extends LitElement {
   }
 
   shouldUpdate(changed) {
-    if (['config', '_actionError', '_expanded', '_activeSource'].some((key) => changed.has(key))) return true;
-    if (changed.has('hass')) {
-      const alerts = this._alerts();
-      const key = this._dateProfileKey() + JSON.stringify(
-        alerts?.map((m) => [
-          m.severity,
-          m.area || m.areas,
-          m.sent,
-          m.published,
-          m.event,
-          m.headline,
-          m.description,
-          m.details,
-          m.links,
-          m.identifier,
-          m.incident_id,
-          m.source_type,
-        ])
-      );
-      if (this._lastKey !== key) {
-        this._lastKey = key;
-        return true;
-      }
-      return false;
-    }
-    return true;
+    if (!changed.has('hass') || changed.size > 1) return true;
+    const previous = changed.get('hass');
+    if (!previous || !this.hass) return true;
+    if (this._dateProfileKey(previous) !== this._dateProfileKey() ||
+        previous.user?.id !== this.hass.user?.id) return true;
+    // HA replaces state objects on changes. Skip normalization for unrelated updates.
+    return this._configuredSources().some((source) => {
+      const id = sourceId(this.config, source);
+      return previous.states?.[id] !== this.hass.states?.[id] ||
+        previous.entities?.[id]?.platform !== this.hass.entities?.[id]?.platform;
+    });
   }
 
   _t(key) {
@@ -575,7 +629,15 @@ export class KrisinformationAlertCard extends LitElement {
       en: {
         confirm_action: 'Run action',
         action_failed: 'Action failed. Check the action, target, confirmation settings and your permissions.',
-        no_alerts: 'No alerts',
+        no_alerts: 'No matching active alerts',
+        test: 'Test feed', production: 'Live feed', unknown_environment: 'Unknown environment',
+        available: 'Available', empty: 'No items', missing: 'Sensor missing. Check card settings.',
+        unavailable: 'Cannot check this feed', invalid: 'Invalid sensor data',
+        filtered: 'No matches. Check the filters in card settings.',
+        configure: 'Choose a sensor in the card editor.',
+        checked: 'Last successful check', exercise: 'Exercise', alert_kind: 'Alert',
+        update_kind: 'Update', cancel_kind: 'Cancellation', unknown_kind: 'Unknown message type',
+        issuer: 'Issued by', advice: 'Advice', message: 'Message',
         no_items: 'No current information',
         all: 'All',
         vma: 'VMA',
@@ -595,7 +657,15 @@ export class KrisinformationAlertCard extends LitElement {
       sv: {
         confirm_action: 'Kör åtgärden',
         action_failed: 'Åtgärden misslyckades. Kontrollera åtgärd, mål, bekräftelse och behörigheter.',
-        no_alerts: 'Inga varningar',
+        no_alerts: 'Inga aktiva VMA i urvalet',
+        test: 'Testflöde', production: 'Ordinarie flöde', unknown_environment: 'Okänd miljö',
+        available: 'Tillgänglig', empty: 'Inga poster', missing: 'Sensorn saknas. Kontrollera kortets inställningar.',
+        unavailable: 'Källan kan inte kontrolleras', invalid: 'Ogiltiga sensordata',
+        filtered: 'Inga träffar. Kontrollera filtren i kortets inställningar.',
+        configure: 'Välj en sensor i kortets redigerare.',
+        checked: 'Senaste lyckade kontroll', exercise: 'Övning', alert_kind: 'Varning',
+        update_kind: 'Uppdatering', cancel_kind: 'Avlysning', unknown_kind: 'Okänd meddelandetyp',
+        issuer: 'Utfärdare', advice: 'Råd', message: 'Meddelande',
         no_items: 'Ingen aktuell information',
         all: 'Alla',
         vma: 'VMA',
@@ -617,11 +687,7 @@ export class KrisinformationAlertCard extends LitElement {
   }
 
   _normalizeConfig(config) {
-    const normalized = { ...config };
-    // Backwards compatibility
-    if (normalized.show_areas !== undefined && normalized.show_area === undefined) {
-      normalized.show_area = normalized.show_areas;
-    }
+    const normalized = migrateConfig(config);
     // Defaults
     if (normalized.show_header === undefined) normalized.show_header = true;
     if (normalized.show_source_filter === undefined) normalized.show_source_filter = true;
@@ -644,14 +710,6 @@ export class KrisinformationAlertCard extends LitElement {
     if (normalized.show_severity === undefined) normalized.show_severity = true;
     if (normalized.show_sent === undefined) normalized.show_sent = true;
     if (normalized.show_details === undefined) normalized.show_details = true;
-    // Back-compat: if legacy show_description was set, treat it as show_details
-    if (normalized.show_details === undefined && normalized.show_description !== undefined) {
-      normalized.show_details = normalized.show_description;
-    }
-    // Remove legacy field from normalized config to avoid confusion
-    if (Object.prototype.hasOwnProperty.call(normalized, 'show_description')) {
-      delete normalized.show_description;
-    }
     if (Object.prototype.hasOwnProperty.call(normalized, 'hide_when_empty')) delete normalized.hide_when_empty;
     if (normalized.show_border === undefined) normalized.show_border = true; // compat, but unused
     if (!Array.isArray(normalized.meta_order) || normalized.meta_order.length === 0) {
@@ -669,19 +727,9 @@ export class KrisinformationAlertCard extends LitElement {
     return document.createElement('krisinformation-alert-card-editor');
   }
 
-  static getStubConfig(hass, entities) {
-    const candidates = entities || Object.keys(hass?.states || {});
-    const hasAttribute = (entityId, attribute) => Array.isArray(hass?.states?.[entityId]?.attributes?.[attribute]);
-    const vmaEntity = candidates.find((entityId) => hasAttribute(entityId, 'alerts')) || '';
-    const contentEntities = candidates.filter((entityId) => hasAttribute(entityId, 'items'));
-    const newsEntity = contentEntities.find((entityId) => entityId.endsWith('_news')) || '';
-    const noticesEntity = contentEntities.find((entityId) => entityId.endsWith('_notices')) || '';
+  static getStubConfig(hass, entities, entitiesFallback) {
     return {
-      entity: vmaEntity || (!newsEntity && !noticesEntity
-        ? candidates.find((entityId) => entityId?.startsWith('sensor.')) || ''
-        : ''),
-      news_entity: newsEntity,
-      notices_entity: noticesEntity,
+      ...selectEntities(hass, entities, entitiesFallback),
       title: '',
       show_header: true,
       show_source_filter: true,

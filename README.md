@@ -119,6 +119,14 @@ max_items: 10
 
 The source chips switch the visible feed without changing the integration filters. Card-level source, severity, and area filters are available in the editor. When content is grouped by source, groups are shown in priority order: **VMA, News, Notices**. Leaving the icon override blank uses a source-specific icon.
 
+### Reading the feed status
+
+Each configured source has a status. An empty VMA feed means no active alerts matched the integration settings. A missing sensor, unavailable feed, unknown state, invalid data and a card filter with no matches have separate messages. Other working feeds remain visible. If the editor cannot identify one installation unambiguously, select the sensors yourself.
+
+The VMA label distinguishes the test feed, live feed and an unknown environment. An exercise also has its own label. With details enabled, instructions stay visible when the row is collapsed. If there are no separate instructions the card displays the message. Times follow the Home Assistant profile and its selected time zone.
+
+**Last successful check** shows when the integration last fetched that source successfully. Item times describe the messages themselves. While the dashboard is open and visible, the card asks Home Assistant for in-memory timestamps about once per minute. This does not refresh the remote feeds or write to Recorder. Only readable, registered Krisinformation sensors qualify. If timestamps are unavailable, including with an older integration, the card still works from sensor states.
+
 ### What the card looks like
 
 These screenshots use fictional data. The first shows all three sources with details expanded. The second shows the same card on a phone after selecting **VMA**.

@@ -22,6 +22,7 @@ await withCardBrowser(async (page) => {
   const settle = () => page.clock.runFor(600);
   const mount = async (actions, denyFirst = false) => {
     const hass = sampleHass();
+    hass.states[combinedConfig.entity].attributes.alerts[0].info.instruction = 'Follow the blue markers.';
     hass.services = { light: { turn_on: { target: {} }, turn_off: { target: {} } } };
     const card = await mountCard(page, { ...combinedConfig, ...actions }, hass);
     await card.evaluate((element, deny) => {

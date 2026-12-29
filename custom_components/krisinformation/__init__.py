@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from aiohttp import ClientError, ClientResponseError
+from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
@@ -15,6 +16,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .api import KrisinformationApiClient, integration_user_agent
+from .card_health import async_card_health
 from .const import (
     ACTIVE_ONLY_DEFAULT,
     API_ENV_PRODUCTION,
@@ -159,6 +161,7 @@ async def async_setup(hass, config):
         )
         if issue and issue.translation_placeholders:
             _test_event_reminder(hass, entry)
+    websocket_api.async_register_command(hass, async_card_health)
     # Slow dashboard storage must not delay time-sensitive feed setup.
     hass.async_create_task(async_setup_frontend(hass), "Install alert card")
     return True

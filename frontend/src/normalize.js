@@ -74,7 +74,9 @@ export function normalizeCapAlerts(alerts, language) {
       published: timestamp(alert.published, alert.sent, info.effective, info.onset),
       headline: text(info.headline),
       description,
-      details: text(info.details) || [description, instruction].filter(Boolean).join('\n\n'),
+      instruction,
+      environment: text(alert.environment),
+      details: text(info.details),
       identifier: text(alert.identifier),
       incident_id: text(alert.incident_id),
       ...normalizeLinks(info.links || alert.links, info.web || info.web_url || alert.url),
@@ -86,7 +88,7 @@ export function normalizeCapAlerts(alerts, language) {
       urgency: text(info.urgency) || null,
       certainty: text(info.certainty) || null,
     };
-  }).filter((item) => item.identifier || item.headline || item.event || item.area || item.details ||
+  }).filter((item) => item.identifier || item.headline || item.event || item.area || item.details || item.description || item.instruction ||
     item.severity !== 'Unknown' || item.links.length);
 }
 
