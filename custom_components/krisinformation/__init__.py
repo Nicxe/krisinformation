@@ -63,7 +63,6 @@ from .const import (
     SEVERITY_ORDER,
     TEST_BASE_URL,
     UPDATE_INTERVAL_DEFAULT_SECONDS,
-    VMA_MAX_BACKOFF_SECONDS,
     VMA_PRODUCTION_STATUSES,
     VMA_TEST_STATUSES,
     VMA_UPDATE_INTERVAL_SECONDS,
@@ -80,6 +79,7 @@ from .helpers import (
     vma_count_unique_id,
     vma_device_identifier,
 )
+from .retry import remove_retries, source_retry
 from .runtime_data import KrisinformationRuntimeData
 from .vma import InvalidFeed, expired, resolve_incidents, validate_feed
 
@@ -176,6 +176,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
     entry.async_on_unload(entry.add_update_listener(_options_update_listener))
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Release per-source pauses after permanent removal."""
+    remove_retries(hass, entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):
@@ -354,8 +359,12 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
 
         self._user_agent = self._compose_user_agent()
 
-        # Store default interval for backoff recovery
-        self._default_update_interval = update_interval
+        self.retry = source_retry(
+            hass,
+            config_entry.entry_id,
+            f"vma_{self.environment}",
+            VMA_UPDATE_INTERVAL_SECONDS,
+        )
 
     def _get_effective_option(self, key: str, default: Any) -> Any:
         # Prefer options; fallback to original data for first-time setup values
@@ -398,6 +407,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         return {"User-Agent": self._user_agent, "Accept": "application/json"}
 
     async def _async_update_data(self):
+        self.retry.check()
         url, params = self._compose_url_and_params()
         headers = self._build_headers()
         try:
@@ -405,21 +415,10 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                 async with self.session.get(
                     url, params=params, headers=headers
                 ) as response:
-                    if response.status == 429:
-                        retry_after = response.headers.get("Retry-After")
-                        if retry_after:
-                            try:
-                                wait_seconds = int(retry_after)
-                            except ValueError:
-                                wait_seconds = self.update_interval.total_seconds() * 2
-                        else:
-                            wait_seconds = self.update_interval.total_seconds() * 2
-                        wait_seconds = min(VMA_MAX_BACKOFF_SECONDS, wait_seconds)
-                        self.update_interval = timedelta(seconds=wait_seconds)
-                        raise UpdateFailed(
-                            f"VMA API rate limited requests; retrying in {wait_seconds:g} seconds"
+                    if response.status in (429, 503):
+                        raise self.retry.defer(
+                            response.status, response.headers.get("Retry-After")
                         )
-
                     response.raise_for_status()
                     data = await response.json()
         except asyncio.TimeoutError as err:
@@ -442,11 +441,9 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         except InvalidFeed as err:
             raise UpdateFailed(f"Invalid VMA response: {err}") from err
 
-        if self.update_interval != self._default_update_interval:
-            self.update_interval = self._default_update_interval
-
         normalized = self._normalize_data(data, self._get_language())
         result = self._process_snapshot(normalized)
+        self.retry.success()
         self._source_timestamp = timestamp
         return result
 
