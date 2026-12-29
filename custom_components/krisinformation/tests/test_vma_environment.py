@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
@@ -180,6 +181,16 @@ async def test_options_switch_resets_event_baseline(
         assert result["type"] == FlowResultType.CREATE_ENTRY
         await feed.hass.async_block_till_done()
         assert feed.http.call_count == 1
+        if environment == "production":
+            # Returning to the original source resets the event baseline,
+            # but its 10:05 time still rules out the older 10:04 response.
+            assert feed.entry.state is ConfigEntryState.SETUP_RETRY
+            assert not feed.events
+            feed.http.clear_requests()
+            feed.http.get(url, json=snapshot(baseline))
+            assert await feed.hass.config_entries.async_reload(feed.entry.entry_id)
+            await feed.hass.async_block_till_done()
+            assert feed.http.call_count == 1
         _assert_exposure(feed, environment, baseline)
         assert not feed.events
         feed.url = url

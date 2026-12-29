@@ -46,6 +46,15 @@ no guaranteed priority or recency. A cancellation never counts as active.
 The optional list of updates and cancellations is `messages`. The key stays
 present when the list is disabled. A failed poll never represents a zero.
 An older feed timestamp always fails, even when CAP data is unchanged.
+The last accepted SR time is scoped by entry, environment and area. Reloading
+keeps that time in memory. An independent Home Assistant Store saves UTC
+times by hashed scope on the first accepted feed and on content changes.
+For time-only advances, writes are grouped for up to an hour. Unload and
+normal shutdown also flush pending changes. After an abrupt stop, only the
+last successful write is available. An unreadable time or one over a minute
+ahead of the local clock is ignored on load. The integration keeps other
+valid times and uses memory for new values, preserving the file. Removing
+the entry discards its clocks. No CAP text or event baseline is restored.
 Revision boundaries are scoped by entry, environment and area. They survive
 reloads when storage works, normally for at least 24 hours and through
 the latest known expiry. If a superseded alert first appears while its

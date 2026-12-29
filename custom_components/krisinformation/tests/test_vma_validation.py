@@ -7,10 +7,13 @@ from copy import deepcopy
 from datetime import datetime, timedelta
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import UpdateFailed
+from pytest_homeassistant.common import async_fire_time_changed
 
-from custom_components.krisinformation.const import DOMAIN
+from custom_components.krisinformation.const import DOMAIN, TEST_BASE_URL
+from custom_components.krisinformation.revision_history import RevisionHistory
 
 from .cap import CAP_EVENTS, CAP_TIME, VmaFeed, followup, snapshot
 
@@ -367,3 +370,163 @@ async def test_cancel_before_longer_message(
     await feed.poll(snapshot(later, timestamp=now.isoformat()))
     _assert_states(feed, "1", "on")
     assert [event.data["reason"] for event in feed.events] == ["updated"]
+
+
+async def test_older_empty_on_entry_reload(
+    vma_feed: VmaFeed, cap_alert: dict, freezer
+) -> None:
+    """The latest accepted time survives failed setup, clock skew and reloads."""
+    feed = vma_feed
+    await feed.start(snapshot(cap_alert))
+    _assert_states(feed, "1", "on")
+    # Advance only the source time so a checkpoint based on content alone
+    # cannot protect against the following one-second regression.
+    current = datetime.fromisoformat(CAP_TIME) + timedelta(minutes=4)
+    freezer.move_to(current)
+    await feed.poll(snapshot(cap_alert, timestamp=current.isoformat()))
+    older = snapshot(timestamp=(current - timedelta(seconds=1)).isoformat())
+    await feed.poll(older)
+    _assert_invalid(feed)
+    for now in (current, current - timedelta(seconds=1), current + timedelta(days=2)):
+        freezer.move_to(now)
+        feed.http.clear_requests()
+        feed.http.get(feed.url, json=older)
+        await feed.hass.config_entries.async_reload(feed.entry.entry_id)
+        await feed.hass.async_block_till_done()
+        assert feed.entry.state is ConfigEntryState.SETUP_RETRY
+        assert not feed.events
+        assert not any(
+            state.state == "off"
+            for state in feed.hass.states.async_all("binary_sensor")
+        )
+    feed.http.clear_requests()
+    feed.http.get(feed.url, json=snapshot(timestamp=current.isoformat()))
+    assert await feed.hass.config_entries.async_reload(feed.entry.entry_id)
+    await feed.hass.async_block_till_done()
+    _assert_states(feed, "0", "off")
+    assert not feed.events
+
+
+async def test_source_time_scope_and_removal(
+    vma_feed: VmaFeed, cap_alert: dict, hass_storage: dict
+) -> None:
+    """Keep independent clocks across edits and remove them with the entry."""
+    feed = vma_feed
+    entry = feed.entry
+    manager = feed.hass.config_entries
+    key = f"{DOMAIN}.{entry.entry_id}.vma_source_times"
+    await feed.start(snapshot(cap_alert))
+    for area, environment, expected in (
+        ("Stockholm", "test", True),
+        ("Hela Sverige", "production", True),
+        ("Stockholm", "production", False),
+    ):
+        assert await manager.async_unload(entry.entry_id)
+        manager.async_update_entry(
+            entry,
+            data={**entry.data, "municipality": area},
+            options={**entry.options, "api_environment": environment},
+        )
+        feed.http.clear_requests()
+        feed.http.get(
+            TEST_BASE_URL if environment == "test" else feed.url,
+            json=snapshot(timestamp="2026-12-01T10:04:59Z"),
+        )
+        assert await manager.async_setup(entry.entry_id) is expected
+        await feed.hass.async_block_till_done()
+        if expected:
+            _assert_states(feed, "0", "off")
+        else:
+            assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert not feed.events
+    stored = hass_storage[key]["data"]
+    assert len(stored) == 3
+    assert all(len(scope) == 64 for scope in stored)
+    assert {datetime.fromisoformat(v) for v in stored.values()} == {
+        datetime.fromisoformat(CAP_TIME),
+        datetime.fromisoformat("2026-12-01T10:04:59Z"),
+    }
+    other = RevisionHistory(feed.hass, "other", "production", "Stockholm")
+    await other.async_load()
+    assert other.source_time is None
+    await manager.async_remove(entry.entry_id)
+    await feed.hass.async_block_till_done()
+    assert key not in hass_storage
+    removed = RevisionHistory(feed.hass, entry.entry_id, "production", "Stockholm")
+    await removed.async_load()
+    assert removed.source_time is None
+
+
+async def test_source_time_coalesces_unchanged_polls(
+    vma_feed: VmaFeed, cap_alert: dict, hass_storage: dict, freezer
+) -> None:
+    """Save new content promptly, coalesce time-only changes and flush on unload."""
+    feed = vma_feed
+    key = f"{DOMAIN}.{feed.entry.entry_id}.vma_source_times"
+    await feed.start(snapshot(cap_alert))
+    async_fire_time_changed(feed.hass)
+    await feed.hass.async_block_till_done()
+    initial = hass_storage[key]
+    start = datetime.fromisoformat(CAP_TIME)
+    for minute in range(1, 11):
+        now = start + timedelta(minutes=minute)
+        freezer.move_to(now)
+        await feed.poll(snapshot(cap_alert, timestamp=now.isoformat()))
+        assert hass_storage[key] is initial
+    await feed.poll(snapshot(timestamp=now.isoformat()))
+    async_fire_time_changed(feed.hass)
+    await feed.hass.async_block_till_done()
+    # The pending clock also needs flushing on a transition to a genuinely
+    # empty feed, even if the latest source time did not advance again.
+    assert list(hass_storage[key]["data"].values()) == [now.isoformat()]
+    now += timedelta(minutes=1)
+    freezer.move_to(now)
+    await feed.poll(snapshot(timestamp=now.isoformat()))
+    assert await feed.hass.config_entries.async_unload(feed.entry.entry_id)
+    assert list(hass_storage[key]["data"].values()) == [now.isoformat()]
+
+
+async def test_source_time_hourly_checkpoint(
+    vma_feed: VmaFeed, freezer, hass_storage: dict
+) -> None:
+    """Regular polls cannot indefinitely postpone the next durable checkpoint."""
+    hass = vma_feed.hass
+    key = f"{DOMAIN}.clock.vma_source_times"
+    history = RevisionHistory(hass, "clock", "production", "Stockholm")
+    await history.async_load()
+    start = datetime.fromisoformat(CAP_TIME)
+    freezer.move_to(start)
+    for minute in range(60):
+        now = start + timedelta(minutes=minute)
+        freezer.move_to(now)
+        history.remember_time(now, content_changed=False)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        assert key not in hass_storage
+    freezer.move_to(start + timedelta(hours=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert list(hass_storage[key]["data"].values()) == [now.isoformat()]
+    await history.async_close()
+
+
+@pytest.mark.parametrize("bad_time", ["unreadable", "2099-12-01T10:05:00Z"])
+async def test_unreadable_source_time_preserved(
+    vma_feed: VmaFeed, cap_alert: dict, hass_storage: dict, bad_time: str
+) -> None:
+    """An unreadable checkpoint is untouched while reloads use in-memory times."""
+    feed = vma_feed
+    key = f"{DOMAIN}.{feed.entry.entry_id}.vma_source_times"
+    scope = RevisionHistory(
+        feed.hass, feed.entry.entry_id, "production", "Stockholm"
+    )._scope
+    original = {"version": 1, "data": {scope: bad_time}}
+    hass_storage[key] = deepcopy(original)
+    await feed.start(snapshot(cap_alert))
+    feed.http.clear_requests()
+    feed.http.get(feed.url, json=snapshot(timestamp="2026-12-01T10:04:59Z"))
+    await feed.hass.config_entries.async_reload(feed.entry.entry_id)
+    await feed.hass.async_block_till_done()
+    assert feed.entry.state is ConfigEntryState.SETUP_RETRY
+    assert hass_storage[key] == original
+    assert not feed.events
