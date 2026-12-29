@@ -77,7 +77,7 @@ from .coordinator import (
 )
 from .event_tracker import ContentEventTracker
 from .frontend import async_setup_frontend
-from .health import SourceHealth
+from .health import VmaHealth
 from .helpers import (
     legacy_location_slug,
     vma_active_unique_id,
@@ -87,7 +87,13 @@ from .helpers import (
 from .retry import remove_retries, source_retry
 from .revision_history import RevisionHistory
 from .runtime_data import EntryGuard, KrisinformationRuntimeData
-from .vma import InvalidFeed, OlderSnapshot, expired, resolve_incidents, validate_feed
+from .vma import (
+    InvalidFeed,
+    expired,
+    resolve_incidents,
+    snapshot_content,
+    validate_feed,
+)
 
 _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -492,10 +498,11 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         self._events_initialized = False
         self._selected_languages: set[tuple[str, str]] = set()
         self._source_timestamp: datetime | None = None
+        self._source_content: dict[str, tuple] = {}
 
         self._user_agent = self._compose_user_agent()
 
-        self.health = SourceHealth()
+        self.health = VmaHealth()
         self.retry = source_retry(
             hass,
             config_entry.entry_id,
@@ -594,17 +601,21 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
 
         self._entry_guard.ensure_current(self)
         try:
-            timestamp, records = validate_feed(
-                data, self._source_timestamp, dt_util.utcnow()
-            )
+            timestamp, records = validate_feed(data, dt_util.utcnow())
+            content = snapshot_content(records)
+            if (
+                self._source_timestamp is not None
+                and timestamp < self._source_timestamp
+            ):
+                self.health.older(
+                    (self._source_timestamp - timestamp).total_seconds(),
+                    content != self._source_content,
+                )
+                raise UpdateFailed("VMA snapshot predates the last successful one")
             normalized = self._normalize_data({"alerts": records}, self._get_language())
             result = self._process_snapshot(normalized)
         except InvalidFeed as err:
-            self.health.failure(
-                "older_snapshot"
-                if isinstance(err, OlderSnapshot)
-                else "invalid_response"
-            )
+            self.health.failure("invalid_response")
             raise UpdateFailed(f"Invalid VMA response: {err}") from err
 
         await self._history.async_save()
@@ -612,6 +623,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         self.retry.success()
         self.health.success()
         self._source_timestamp = timestamp
+        self._source_content = content
         return result
 
     def _normalize_data(

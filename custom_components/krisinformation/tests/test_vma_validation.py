@@ -157,6 +157,41 @@ def observed_feed(vma_feed: VmaFeed) -> VmaFeed:
     return vma_feed
 
 
+async def test_repeated_old_response_across_expiry(
+    observed_feed: VmaFeed, cap_alert: dict, freezer
+) -> None:
+    """Identical older records cannot silently keep an expired warning available."""
+    feed = observed_feed
+    await feed.start(snapshot(cap_alert))
+    stale = snapshot(cap_alert, timestamp="2026-12-01T10:04:59Z")
+    await feed.poll(stale)
+    _assert_invalid(feed)
+    expiry = cap_alert["info"][0]["expires"]
+    freezer.move_to(expiry)
+    await feed.poll(stale)
+    _assert_invalid(feed)
+    assert len(feed.coordinator.data["alerts"]) == 1
+    current = snapshot(cap_alert, timestamp=expiry)
+    await feed.poll(current)
+    await feed.poll(current)
+    _assert_states(feed, "0", "off")
+    (event,) = feed.events
+    assert event.event_type == "krisinformation_expired_alert"
+    assert event.data["confirmed"] is False
+
+
+async def test_malformed_old_snapshot_is_not_classed_as_clock_lag(
+    observed_feed: VmaFeed, cap_alert: dict
+) -> None:
+    """Measure timestamp lag only for complete CAP records."""
+    await observed_feed.start(snapshot(cap_alert))
+    stale = snapshot(cap_alert, timestamp="2026-12-01T10:04:59Z")
+    del stale["alerts"][0]["sent"]
+    await observed_feed.poll(stale)
+    _assert_invalid(observed_feed)
+    assert observed_feed.coordinator.health.error == "invalid_response"
+
+
 @pytest.mark.parametrize(
     "conflict", ["description", "cancel", "same-language", "severity", "expires"]
 )

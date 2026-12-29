@@ -24,7 +24,7 @@ from custom_components.krisinformation.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 
-from .cap import CAP_TIME, snapshot
+from .cap import CAP_TIME, VmaFeed, snapshot
 
 _START = datetime.fromisoformat(CAP_TIME)
 _URL = {
@@ -47,6 +47,14 @@ _ALLOWED = {
     "api_version",
     "latest_api_version",
     "api_warning",
+}
+_NO_OLDER = {
+    "total": 0,
+    "consecutive": 0,
+    "longest": 0,
+    "different": 0,
+    "last_lag_seconds": None,
+    "last_content_changed": None,
 }
 
 
@@ -113,7 +121,8 @@ async def test_health_is_separate_from_entity_content(
     assert set(report["sources"]) == set(_URL)
     for source, interval in (("vma", 60), ("news", 600), ("notices", 300)):
         health = report["sources"][source]
-        assert set(health) == _ALLOWED
+        expected = _ALLOWED | {"older_snapshots"} if source == "vma" else _ALLOWED
+        assert set(health) == expected
         assert health["enabled"] is True and health["last_success"] is True
         assert health["count"] == 1
         assert health["environment"] == ("test" if source == "vma" else "production")
@@ -124,6 +133,7 @@ async def test_health_is_separate_from_entity_content(
         assert health["error"] is None and health["retry_at"] is None
         assert health["rate_limited"] is False
     vma = report["sources"]["vma"]
+    assert vma["older_snapshots"] == _NO_OLDER
     assert vma["api_version"] == "3.0.1"
     assert vma["latest_api_version"] == "3.1.0"
     assert vma["api_warning"] is True
@@ -259,11 +269,113 @@ async def test_stale_vma_is_distinct_from_unknown_content_count(
     assert vma["last_success"] is False and vma["count"] == 1
     assert vma["error"] == "older_snapshot"
     assert vma["retry_at"] is None
+    assert vma["older_snapshots"] == {
+        "total": 1,
+        "consecutive": 1,
+        "longest": 1,
+        "different": 1,
+        "last_lag_seconds": 1,
+        "last_content_changed": True,
+    }
     for source, error in (("news", "http"), ("notices", "invalid_response")):
         health = report["sources"][source]
         assert health["count"] is None and health["last_success"] is False
         assert health["last_success_at"] is None
         assert health["error"] == error
+
+
+async def test_older_vma_observations_are_private_and_entry_local(
+    vma_feed: VmaFeed, cap_alert: dict, freezer
+) -> None:
+    """Compare against the last accepted CAP content, never another older poll."""
+    feed = vma_feed
+    feed.listen(
+        "krisinformation_missing_alert",
+        "krisinformation_expired_alert",
+        "krisinformation_translated_alert",
+    )
+    await feed.start(snapshot(cap_alert))
+    feed.http.get(TEST_BASE_URL, json=snapshot(cap_alert))
+    other = await _start(
+        feed.hass, api_environment="test", include_news=False, include_notices=False
+    )
+    freezer.move_to(_START + timedelta(minutes=3))
+    same = snapshot(cap_alert, timestamp="2026-12-01T11:04:59+01:00")
+    changed = snapshot(cap_alert, timestamp="2026-12-01T10:04:47Z")
+    changed["alerts"][0]["info"][0]["description"] = "Private older warning"
+    registry = er.async_get(feed.hass)
+    rows = er.async_entries_for_config_entry(registry, feed.entry.entry_id)
+    assert len(rows) == 2
+    for payload, total, consecutive, longest, different, lag, differs in (
+        (same, 1, 1, 1, 0, 1, False),
+        (changed, 2, 2, 2, 1, 13, True),
+        (changed, 3, 3, 3, 2, 13, True),
+        (snapshot(cap_alert), 3, 0, 3, 2, 13, True),
+        (same, 4, 1, 3, 2, 1, False),
+        (snapshot(cap_alert), 4, 0, 3, 2, 1, False),
+    ):
+        await feed.poll(payload)
+        report = await async_get_config_entry_diagnostics(feed.hass, feed.entry)
+        health = report["sources"]["vma"]
+        assert health["older_snapshots"] == {
+            "total": total,
+            "consecutive": consecutive,
+            "longest": longest,
+            "different": different,
+            "last_lag_seconds": lag,
+            "last_content_changed": differs,
+        }
+        assert health["error"] == ("older_snapshot" if consecutive else None)
+        assert health["last_success"] is (consecutive == 0)
+        assert health["count"] == 1
+        assert not feed.events
+        for row in rows:
+            restored = "on" if row.domain == "binary_sensor" else "1"
+            expected = "unavailable" if consecutive else restored
+            assert feed.hass.states.is_state(row.entity_id, expected)
+        text = json.dumps(report, ensure_ascii=False)
+        for private in (
+            "Private older warning",
+            cap_alert["info"][0]["description"],
+            cap_alert["identifier"],
+            cap_alert["incidents"],
+            payload["timestamp"] if consecutive else cap_alert["sent"],
+        ):
+            assert private not in text
+        unaffected = await async_get_config_entry_diagnostics(feed.hass, other)
+        assert unaffected["sources"]["vma"]["older_snapshots"] == _NO_OLDER
+
+
+@pytest.mark.parametrize(
+    "status,error",
+    [
+        (200, "invalid_response"),
+        (500, "http"),
+        (429, "rate_limited"),
+        (503, "unavailable"),
+    ],
+)
+async def test_other_failures_interrupt_older_vma_streak(
+    vma_feed: VmaFeed, cap_alert: dict, status: int, error: str
+) -> None:
+    """Even an older timestamp must not hide a malformed CAP record."""
+    feed = vma_feed
+    await feed.start(snapshot(cap_alert))
+    await feed.poll(snapshot(cap_alert, timestamp="2026-12-01T10:04:59Z"))
+    malformed = snapshot({**cap_alert, "info": None}, timestamp="2026-12-01T10:03:00Z")
+    await feed.poll(malformed, status=status)
+    report = await async_get_config_entry_diagnostics(feed.hass, feed.entry)
+    health = report["sources"]["vma"]
+    assert health["error"] == error
+    assert health["older_snapshots"] == {
+        "total": 1,
+        "consecutive": 0,
+        "longest": 1,
+        "different": 0,
+        "last_lag_seconds": 1,
+        "last_content_changed": False,
+    }
+    assert not feed.events
 
 
 async def test_failure_logs_are_safe_and_follow_availability(

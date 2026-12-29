@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import re
 
@@ -48,3 +48,41 @@ class SourceHealth:
     def success(self) -> None:
         self.last_success_at = dt_util.utcnow()
         self.error = None
+
+
+@dataclass(slots=True)
+class OlderSnapshots:
+    """Bounded counters only. Never export CAP data or identifiers."""
+
+    total: int = 0
+    consecutive: int = 0
+    longest: int = 0
+    different: int = 0
+    last_lag_seconds: float | None = None
+    last_content_changed: bool | None = None
+
+
+@dataclass(slots=True)
+class VmaHealth(SourceHealth):
+    """Measure timestamp regressions separately from other failed requests."""
+
+    older_snapshots: OlderSnapshots = field(default_factory=OlderSnapshots)
+
+    def older(self, lag_seconds: float, changed: bool) -> None:
+        stats = self.older_snapshots
+        stats.total += 1
+        stats.consecutive += 1
+        stats.longest = max(stats.longest, stats.consecutive)
+        stats.different += int(changed)
+        stats.last_lag_seconds = lag_seconds
+        stats.last_content_changed = changed
+        self.failure("older_snapshot")
+
+    def success(self) -> None:
+        self.older_snapshots.consecutive = 0
+        super(VmaHealth, self).success()
+
+    def failure(self, error: str) -> None:
+        if error != "older_snapshot":
+            self.older_snapshots.consecutive = 0
+        super(VmaHealth, self).failure(error)
