@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.krisinformation.const import DOMAIN
@@ -118,6 +119,98 @@ async def test_shared_message_can_be_canceled_for_one_incident(
     await vma_feed.poll(snapshot(cancel, shared))
     _assert_active(vma_feed, shared)
     assert _events(vma_feed) == [(CANCELED, "cancel-a")]
+    assert vma_feed.events[0].data["incident_id"] == "incident-a"
+
+    # B can keep the shared original in the feed after SR drops A's Cancel.
+    for records in ((shared,), (shared, cancel)):
+        await vma_feed.poll(snapshot(*records))
+        _assert_active(vma_feed, shared)
+        (remaining,) = vma_feed.coordinator.data["alerts"]
+        assert remaining["incident_id"] == "incident-b"
+        assert _events(vma_feed) == [(CANCELED, "cancel-a")]
+
+
+@pytest.mark.parametrize("reload_entry", [False, True])
+async def test_cancellation_survives_empty_feed_and_replay(
+    vma_feed: VmaFeed, cap_alert: dict, reload_entry: bool
+) -> None:
+    """Keep the cancellation even if neither message remains in the next poll."""
+    feed = vma_feed
+    feed.listen("krisinformation_missing_alert", "krisinformation_expired_alert")
+    cancel = followup(cap_alert, "Cancel", "closed", "2026-12-01T10:01:00Z")
+    await feed.start(snapshot(cap_alert))
+    await feed.poll(snapshot(cancel))
+    _assert_active(feed)
+    await feed.poll(snapshot())
+    _assert_active(feed)
+    assert _events(feed) == [(CANCELED, "closed")]
+    feed.events.clear()
+
+    if reload_entry:
+        previous = feed.coordinator
+        feed.http.clear_requests()
+        feed.http.get(feed.url, json=snapshot(cap_alert))
+        assert await feed.hass.config_entries.async_reload(feed.entry.entry_id)
+        await feed.hass.async_block_till_done()
+        assert feed.coordinator is not previous
+        assert feed.http.call_count == 1
+    else:
+        await feed.poll(snapshot(cap_alert))
+    _assert_active(feed)
+    await feed.poll(snapshot(cancel))
+    _assert_active(feed)
+    assert not feed.events
+
+    later = followup(cancel, "Update", "reopened", "2026-12-01T10:03:00Z")
+    later["info"] = cap_alert["info"]
+    await feed.poll(snapshot(later, cancel, cap_alert))
+    _assert_active(feed, later)
+    assert _events(feed) == [(UPDATED, "reopened")]
+
+
+async def test_active_update_cannot_regress_to_an_older_revision(
+    vma_feed: VmaFeed, cap_alert: dict
+) -> None:
+    """A newer feed timestamp alone cannot make a superseded message current."""
+    feed = vma_feed
+    feed.listen("krisinformation_missing_alert", "krisinformation_expired_alert")
+    update = followup(cap_alert, "Update", "current", "2026-12-01T10:01:00Z")
+    other = {**cap_alert, "identifier": "message-b1", "incidents": "incident-b"}
+    await feed.start(snapshot(cap_alert, timestamp="2026-12-01T10:02:00Z"))
+    await feed.poll(snapshot(update, timestamp="2026-12-01T10:03:00Z"))
+    _assert_active(feed, update)
+    assert _events(feed) == [(UPDATED, "current")]
+    feed.events.clear()
+
+    await feed.poll(snapshot(other, cap_alert))
+    assert not feed.coordinator.last_update_success
+    assert isinstance(feed.coordinator.last_exception, UpdateFailed)
+    registry = er.async_get(feed.hass)
+    rows = er.async_entries_for_config_entry(registry, feed.entry.entry_id)
+    assert len(rows) == 2
+    assert all(feed.hass.states.is_state(row.entity_id, "unavailable") for row in rows)
+    assert not feed.events
+
+    # The rejected poll must neither consume B nor advance the source timestamp.
+    await feed.poll(snapshot(update, other, timestamp="2026-12-01T10:04:00Z"))
+    _assert_active(feed, update, other)
+    assert _events(feed) == [(NEW, "message-b1")]
+
+
+async def test_missing_incident_can_return_without_a_new_revision(
+    vma_feed: VmaFeed, cap_alert: dict
+) -> None:
+    """A gap in coverage is not an explicit cancellation or supersession."""
+    vma_feed.listen("krisinformation_missing_alert")
+    await vma_feed.start(snapshot(cap_alert))
+    await vma_feed.poll(snapshot())
+    _assert_active(vma_feed)
+    await vma_feed.poll(snapshot(cap_alert))
+    _assert_active(vma_feed, cap_alert)
+    assert _events(vma_feed) == [
+        ("krisinformation_missing_alert", cap_alert["identifier"]),
+        (NEW, cap_alert["identifier"]),
+    ]
 
 
 @pytest.mark.parametrize("kind", ["Ack", "Error"])
@@ -196,4 +289,36 @@ async def test_expired_update_does_not_restore_superseded_alert(
     await vma_feed.start(snapshot(cap_alert))
     await vma_feed.poll(snapshot(update, cap_alert))
     _assert_active(vma_feed)
+    await vma_feed.poll(snapshot(cap_alert))
+    _assert_active(vma_feed)
     assert not vma_feed.events
+
+
+async def test_history_is_scoped_pruned_and_has_no_message_text(
+    vma_feed: VmaFeed, cap_alert: dict, freezer
+) -> None:
+    """A fresh coordinator reads only the current entry, area and environment."""
+    from custom_components.krisinformation.revision_history import RevisionHistory
+
+    feed = vma_feed
+    await feed.start(snapshot(cap_alert))
+    cancel = followup(cap_alert, "Cancel", "closed", "2026-12-01T10:01:00Z")
+    await feed.poll(snapshot(cancel))
+    src = feed.coordinator
+    entry_id = feed.entry.entry_id
+    area = src.config["municipality"]
+    for entry, env, location, known in (
+        (entry_id, src.environment, area, True),
+        (entry_id, "test", area, False),
+        (entry_id, src.environment, "Hela Sverige", False),
+        ("another", src.environment, area, False),
+    ):
+        history = RevisionHistory(feed.hass, entry, env, location)
+        await history.async_load()
+        assert bool(history.records) is known
+    saved = await src._history.store.async_load()
+    assert area not in str(saved)
+    assert cap_alert["info"][0]["description"] not in str(saved)
+    freezer.move_to("2026-12-03T11:00:00Z")
+    await feed.poll(snapshot(timestamp="2026-12-03T11:00:00Z"))
+    assert not await src._history.store.async_load()

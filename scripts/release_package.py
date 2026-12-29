@@ -32,6 +32,7 @@ FILES = (
     "models.py",
     "municipalities.py",
     "retry.py",
+    "revision_history.py",
     "runtime_data.py",
     "sensor.py",
     "strings.json",

@@ -84,6 +84,7 @@ from .helpers import (
     vma_device_identifier,
 )
 from .retry import remove_retries, source_retry
+from .revision_history import RevisionHistory
 from .runtime_data import EntryGuard, KrisinformationRuntimeData
 from .vma import InvalidFeed, OlderSnapshot, expired, resolve_incidents, validate_feed
 
@@ -271,6 +272,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Release per-source pauses and history after permanent removal."""
     remove_retries(hass, entry.entry_id)
+    await RevisionHistory(hass, entry.entry_id, "", "").store.async_remove()
     await ContentEventTracker(hass, entry.entry_id).async_remove()
 
 
@@ -432,6 +434,13 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         self.config = config_entry.data
         self.options = config_entry.options
         self.environment = self._get_effective_option(CONF_API_ENV, API_ENV_PRODUCTION)
+        self._history = RevisionHistory(
+            hass,
+            config_entry.entry_id,
+            self.environment,
+            self.config.get(CONF_MUNICIPALITY, MUNICIPALITY_DEFAULT),
+        )
+        config_entry.async_on_unload(self._history.async_close)
 
         # State tracking for events
         self._incident_state: Dict[str, Dict[str, Any]] = {}
@@ -448,6 +457,9 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             f"vma_{self.environment}",
             VMA_UPDATE_INTERVAL_SECONDS,
         )
+
+    async def _async_setup(self) -> None:
+        await self._history.async_load()
 
     def _get_effective_option(self, key: str, default: Any) -> Any:
         # Prefer options; fallback to original data for first-time setup values
@@ -533,6 +545,8 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             return self.data
         try:
             timestamp = validate_feed(data, self._source_timestamp)
+            normalized = self._normalize_data(data, self._get_language())
+            result = self._process_snapshot(normalized)
         except InvalidFeed as err:
             self.health.failure(
                 "older_snapshot"
@@ -541,8 +555,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             )
             raise UpdateFailed(f"Invalid VMA response: {err}") from err
 
-        normalized = self._normalize_data(data, self._get_language())
-        result = self._process_snapshot(normalized)
+        await self._history.async_save()
         self.retry.success()
         self.health.success()
         self._source_timestamp = timestamp
@@ -628,7 +641,10 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         """Use the same revisions for states and events, before display filters."""
         filters = self._get_filters()
         now = dt_util.utcnow()
-        current = resolve_incidents(messages, filters["statuses"], now)
+        repeated_cancels: set[str] = set()
+        current = resolve_incidents(
+            messages, filters["statuses"], now, self._history.records, repeated_cancels
+        )
         expired_ids = {key for key, message in current.items() if expired(message, now)}
         for key in expired_ids:
             del current[key]
@@ -645,7 +661,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                 "Cancel",
             }:
                 updates.append(message)
-        self._emit_events(current, expired_ids, now)
+        self._emit_events(current, expired_ids, now, repeated_cancels)
         return {"alerts": active, "messages": updates}
 
     @callback
@@ -665,7 +681,11 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         )
 
     def _emit_events(
-        self, current: dict[str, dict], expired_ids: set[str], now: datetime
+        self,
+        current: dict[str, dict],
+        expired_ids: set[str],
+        now: datetime,
+        repeated_cancels: set[str],
     ) -> None:
         """Compare complete snapshots. Reserve canceled for explicit CAP Cancel."""
         previous_state = self._incident_state
@@ -686,6 +706,8 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             return
         reasons = {"Alert": "new", "Update": "updated", "Cancel": "canceled"}
         for incident, message in current.items():
+            if incident in repeated_cancels:
+                continue
             previous = previous_state.get(incident)
             if previous and (
                 previous["identifier"] == message["identifier"]

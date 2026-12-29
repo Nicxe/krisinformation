@@ -138,7 +138,11 @@ def _reference_ids(message: dict) -> set[str]:
 
 
 def resolve_incidents(
-    messages: list[dict], statuses: frozenset[str], now: datetime
+    messages: list[dict],
+    statuses: frozenset[str],
+    now: datetime,
+    history: dict[str, dict],
+    repeated_cancels: set[str],
 ) -> dict[str, dict]:
     """Select one effective revision per incident before checking expiry.
 
@@ -162,6 +166,8 @@ def resolve_incidents(
             revisions.setdefault(incident, []).append(message)
 
     selected = {}
+    # Work on a copy: one inconsistent incident invalidates the entire poll.
+    next_history = {k: v for k, v in history.items() if v["until"] > now.timestamp()}
     for incident, candidates in sorted(revisions.items()):
         referenced = {ref for item in candidates for ref in _reference_ids(item)}
         # A tie in sent time must resolve identically in either feed order.
@@ -176,7 +182,64 @@ def resolve_incidents(
                 msg["identifier"],
             ),
         )
+        sent = parse_time(latest["sent"]).timestamp()
+        identifier = latest["identifier"]
+        kind = latest["msgType"]
+        prior = next_history.get(incident)
+        if prior:
+            same_time = sent == prior["sent"]
+            same = same_time and identifier == prior["id"] and kind == prior["kind"]
+            if same and kind == "Cancel":
+                repeated_cancels.add(incident)
+            if sent < prior["sent"] or (
+                same_time
+                and not same
+                and (
+                    prior["kind"] == "Cancel"
+                    or identifier in prior["replaced"]
+                    or (kind != "Cancel" and prior["id"] not in referenced)
+                )
+            ):
+                if prior["expires"] is not None and prior["expires"] > now.timestamp():
+                    raise InvalidFeed(
+                        "Only an older revision of an active VMA is present"
+                    )
+                continue
+        # A short-lived update or a cancellation can replace a longer-lived
+        # alert. Keep the boundary through that original expiry, even across gaps.
+        expires = (
+            None
+            if kind == "Cancel"
+            else parse_time(latest["info"]["expires"]).timestamp()
+        )
+        until = max(
+            (
+                parse_time(m["info"]["expires"]).timestamp()
+                for m in candidates
+                if m["msgType"] != "Cancel"
+            ),
+            default=0,
+        )
+        replaced = set(referenced)
+        if prior:
+            until = max(until, prior["until"])
+            if same_time:
+                replaced.update(prior["replaced"])
+                if not same:
+                    replaced.add(prior["id"])
+        if not prior or not same:
+            until = max(until, now.timestamp() + 86400)
+        next_history[incident] = {
+            "id": identifier,
+            "kind": kind,
+            "sent": sent,
+            "expires": expires,
+            "until": until,
+            "replaced": sorted(replaced),
+        }
         selected[incident] = {**latest, "incident_id": incident}
+    history.clear()
+    history.update(next_history)
     return selected
 
 
