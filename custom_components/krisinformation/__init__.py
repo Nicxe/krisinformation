@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from aiohttp import ClientError, ClientResponseError
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import device_registry as dr, entity_registry as er
@@ -146,25 +147,64 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     )
     if coordinator.environment == API_ENV_PRODUCTION:
         ir.async_delete_issue(hass, DOMAIN, f"test_event_migration_{entry.entry_id}")
-    await coordinator.async_config_entry_first_refresh()
     api_client = KrisinformationApiClient(session)
     event_tracker = ContentEventTracker(hass, entry.entry_id)
-    await event_tracker.async_load()
     news_coordinator = KrisinformationNewsCoordinator(
         hass, api_client, entry, event_tracker
     )
     notices_coordinator = KrisinformationNoticesCoordinator(
         hass, api_client, entry, event_tracker
     )
+
+    async def first_refresh(source: DataUpdateCoordinator) -> None:
+        try:
+            await source.async_config_entry_first_refresh()
+        except ConfigEntryNotReady:
+            # One failed feed must not prevent setup of the other sources.
+            # Its first listener starts polling and the retry guard still applies.
+            return
+
+    async def prepare_content() -> None:
+        await event_tracker.async_load()
+        await asyncio.gather(
+            first_refresh(news_coordinator), first_refresh(notices_coordinator)
+        )
+
+    await asyncio.gather(first_refresh(coordinator), prepare_content())
+    enabled: list[DataUpdateCoordinator] = [coordinator]
+    for key, default, source in (
+        (CONF_INCLUDE_NEWS, INCLUDE_NEWS_DEFAULT, news_coordinator),
+        (CONF_INCLUDE_NOTICES, INCLUDE_NOTICES_DEFAULT, notices_coordinator),
+    ):
+        if entry.options.get(key, entry.data.get(key, default)):
+            enabled.append(source)
+    if not any(source.last_update_success for source in enabled):
+        wait = min(
+            getattr(source.last_exception, "retry_after", None)
+            or source.update_interval.total_seconds()
+            for source in enabled
+        )
+        raise ConfigEntryNotReady(
+            translation_domain=DOMAIN,
+            translation_key="sources_unavailable",
+            **(
+                {"retry_after": wait}
+                if hasattr(ConfigEntryNotReady, "retry_after")
+                else {}
+            ),
+        )
+    for source in enabled:
+        if not source.last_update_success:
+            _LOGGER.warning(
+                "%s unavailable during setup, retrying automatically", source.name
+            )
+
     entry.runtime_data = KrisinformationRuntimeData(
         vma_coordinator=coordinator,
         api_client=api_client,
         news_coordinator=news_coordinator,
         notices_coordinator=notices_coordinator,
         event_tracker=event_tracker,
-    )
-    await asyncio.gather(
-        news_coordinator.async_refresh(), notices_coordinator.async_refresh()
     )
 
     await hass.config_entries.async_forward_entry_setups(

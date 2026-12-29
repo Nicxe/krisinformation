@@ -80,7 +80,9 @@ Both VMA entities count an updated warning while it remains active. Cancellation
 
 A malformed VMA response or a source timestamp older than the last successful one makes both VMA entities unavailable. The integration keeps the previous snapshot for comparison. An unchanged source timestamp and a valid empty list are both allowed. Check for `unavailable` before using a zero count in an automation.
 
-News can include several days of history. An item in the list does not necessarily mean an emergency is ongoing. A news outage leaves VMA and notices available.
+News can include several days of history. An item in the list does not necessarily mean an emergency is ongoing. If one feed is down at startup, the other enabled feeds can still load. The affected entities remain unavailable until their source recovers. Home Assistant retries setup automatically if every enabled feed fails. Disabled news or notice feeds make no API requests.
+
+A problem loading saved article history starts a silent comparison in memory. Sensors can still update. Check local storage before reloading the entry, since changes while offline may be unavailable when history cannot be read.
 
 News and notice items include text, dates, areas and links. Notices also include `is_smhi_weather_warning`. The lists and `latest` are available in dashboards and templates but excluded from recorder history.
 

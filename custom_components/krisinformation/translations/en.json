@@ -98,6 +98,11 @@
       "whole_number": "Enter a whole number."
     }
   },
+  "exceptions": {
+    "sources_unavailable": {
+      "message": "No enabled source returned valid data. Check your network connection. Home Assistant will retry automatically."
+    }
+  },
   "issues": {
     "test_event_migration": {
       "title": "Update VMA test automations for {entry}",
