@@ -177,7 +177,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     if coordinator.environment == API_ENV_PRODUCTION:
         ir.async_delete_issue(hass, DOMAIN, f"test_event_migration_{entry.entry_id}")
     api_client = KrisinformationApiClient(session)
-    event_tracker = ContentEventTracker(hass, entry.entry_id, EntryGuard(entry))
+    guard = EntryGuard(entry)
+    event_tracker = ContentEventTracker(hass, entry.entry_id, guard)
     entry.async_on_unload(event_tracker.async_close)
     news_coordinator = KrisinformationNewsCoordinator(
         hass, api_client, entry, event_tracker
@@ -201,6 +202,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         )
 
     await asyncio.gather(first_refresh(coordinator), prepare_content())
+    if not guard.current:
+        # Core cleans up this attempt and retries with the final saved settings.
+        # Do not forward any platforms using a mix of old and new results.
+        raise ConfigEntryNotReady()
     enabled: list[DataUpdateCoordinator] = [coordinator]
     for key, default, source in (
         (CONF_INCLUDE_NEWS, INCLUDE_NEWS_DEFAULT, news_coordinator),
@@ -502,6 +507,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         return {"User-Agent": self._user_agent, "Accept": "application/json"}
 
     async def _async_update_data(self):
+        self._entry_guard.ensure_current(self)
         self.retry.check()
         url, params = self._compose_url_and_params()
         headers = self._build_headers()
@@ -511,6 +517,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                 async with self.session.get(
                     url, params=params, headers=headers
                 ) as response:
+                    self._entry_guard.ensure_current(self)
                     self.health.observe_headers(response.headers)
                     if response.status in (429, 503):
                         self.health.failure(
@@ -522,6 +529,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                     response.raise_for_status()
                     data = await response.json()
         except asyncio.TimeoutError:
+            self._entry_guard.ensure_current(self)
             self.health.failure("timeout")
             raise UpdateFailed(
                 f"VMA API request timed out after {DEFAULT_TIMEOUT_SECONDS} seconds"
@@ -529,20 +537,22 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         except UpdateFailed:
             raise
         except ClientResponseError as err:
+            self._entry_guard.ensure_current(self)
             if 200 <= err.status < 300:
                 self.health.failure("invalid_response")
                 raise UpdateFailed("Invalid VMA response encoding") from None
             self.health.failure("http")
             raise UpdateFailed(f"VMA API returned HTTP {err.status}") from None
         except ClientError:
+            self._entry_guard.ensure_current(self)
             self.health.failure("network")
             raise UpdateFailed("VMA API network error") from None
         except (ValueError, TypeError):
+            self._entry_guard.ensure_current(self)
             self.health.failure("invalid_response")
             raise UpdateFailed("Invalid VMA response encoding") from None
 
-        if not self._entry_guard.current:
-            return self.data
+        self._entry_guard.ensure_current(self)
         try:
             timestamp, records = validate_feed(
                 data, self._source_timestamp, dt_util.utcnow()
@@ -558,6 +568,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(f"Invalid VMA response: {err}") from err
 
         await self._history.async_save()
+        self._entry_guard.ensure_current(self)
         self.retry.success()
         self.health.success()
         self._source_timestamp = timestamp

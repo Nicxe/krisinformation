@@ -189,3 +189,52 @@ async def test_edit_while_waiting_for_setup_resumes_once(
     await hass.async_block_till_done(wait_background_tasks=True)
     _assert_one_refresh(aioclient_mock)
     assert _entity_ids(hass, entry) == ids
+
+
+@pytest.mark.parametrize("source", ["vma", "news", "notices"])
+async def test_edit_during_first_refresh_never_forwards_obsolete_entry(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    mock_config_entry: MockConfigEntry,
+    source: str,
+) -> None:
+    """No entry or false clear state should be published before a fresh retry."""
+    from pytest_homeassistant.test_util.aiohttp import AiohttpClientMockResponse
+
+    entry = mock_config_entry
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "include_news": True, "include_notices": True}
+    )
+    selected = {
+        "vma": PRODUCTION_BASE_URL,
+        "news": KRISINFORMATION_NEWS_URL,
+        "notices": KRISINFORMATION_NOTICES_URL,
+    }[source]
+
+    async def edited(method, url, data):
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, "severity_min": "Severe"}
+        )
+        return AiohttpClientMockResponse(
+            method, url, json=snapshot() if source == "vma" else []
+        )
+
+    for url in _URLS:
+        if url == selected:
+            aioclient_mock.get(url, side_effect=edited)
+        else:
+            aioclient_mock.get(
+                url, json=snapshot() if url == PRODUCTION_BASE_URL else []
+            )
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert not er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+    _mock_sources(aioclient_mock)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=15))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.vma_coordinator.options["severity_min"] == "Severe"
+    _assert_one_refresh(aioclient_mock)
+    _entity_ids(hass, entry)
