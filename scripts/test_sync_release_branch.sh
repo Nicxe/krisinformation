@@ -65,7 +65,8 @@ for source in beta main; do
   expect_failure "$source"
   assert_tip "$target" "$independent"
   set_tip "$target" "$base"
-  set_tip "$source" "$newer"
+  # The release branch moved after the checkout. The fetch must notice.
+  git --git-dir="$remote" update-ref "refs/heads/$source" "$newer"
   expect_failure "$source"
   assert_tip "$target" "$base"
 done
