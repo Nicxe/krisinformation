@@ -582,117 +582,313 @@ var i = class extends y$1 {
 i._$litElement$ = !0, i["finalized"] = !0, s.litElementHydrateSupport?.({ LitElement: i });
 (0, s.litElementPolyfillSupport)?.({ LitElement: i });
 (s.litElementVersions ??= []).push("4.2.2");
+// src/links.js
+function safeLink(value) {
+	if (typeof value !== "string" || !/^https:\/\/[^/\\?#@]+(?:[/?#]|$)/i.test(value) || /[\s\u0000-\u001f\u007f\\]/.test(value)) return null;
+	try {
+		const url = new URL(value);
+		if (url.protocol !== "https:" || !url.hostname || url.username || url.password) return null;
+		return url.href;
+	} catch {
+		return null;
+	}
+}
+function normalizeLinks(entries, primary) {
+	const links = /* @__PURE__ */ new Map();
+	if (Array.isArray(entries)) for (const entry of entries) {
+		const url = safeLink(entry?.url);
+		if (!url || links.has(url)) continue;
+		const label = typeof entry.text === "string" ? entry.text.trim() : "";
+		links.set(url, {
+			url,
+			text: label || url
+		});
+	}
+	const url = safeLink(primary);
+	if (url && !links.has(url)) links.set(url, {
+		url,
+		text: url
+	});
+	const result = [...links.values()];
+	return {
+		links: result,
+		url: url || result[0]?.url || null
+	};
+}
 // src/normalize.js
+function isRecord(value) {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function text(value) {
+	if (typeof value === "string") return value;
+	return Number.isFinite(value) ? String(value) : "";
+}
+function timestamp(...values) {
+	return values.find((value) => Number.isFinite(value) || typeof value === "string" && value.trim()) ?? null;
+}
+function areaText(areas) {
+	if (!Array.isArray(areas)) return text(areas);
+	const names = areas.map((area) => {
+		return text(isRecord(area) ? area.areaDesc || area.description || area.Description : area).trim();
+	});
+	return [...new Set(names.filter(Boolean))].join(", ");
+}
 function normalizeContentItems(items, sourceType, entityId, t) {
 	if (!Array.isArray(items)) return [];
-	return items.map((item) => {
-		const area = joinUnique((Array.isArray(item?.areas) ? item.areas : []).map((entry) => entry?.description || entry?.Description)).join(", ");
-		const links = Array.isArray(item?.links) ? item.links : [];
-		const linkText = links.filter((link) => link?.url).map((link) => `[${link.text || link.url}](${link.url})`).join("\n");
-		const details = [item?.body_text || item?.mobile_body || "", linkText].filter(Boolean).join("\n\n");
-		const isNews = sourceType === "news";
-		const noticeType = item?.notice_type != null ? ` ${item.notice_type}` : "";
+	return items.filter(isRecord).map((item) => {
+		const area = areaText(item.areas);
+		const noticeType = text(item.notice_type);
 		return {
-			identifier: item?.identifier || String(item?.content_id || ""),
+			identifier: text(item.identifier) || text(item.content_id),
 			severity: "Unknown",
-			event: isNews ? t("news") : `${t("notice")}${noticeType}`,
+			event: sourceType === "news" ? t("news") : [t("notice"), noticeType].filter(Boolean).join(" "),
 			area,
 			areas: area,
-			sent: item?.updated || item?.changed || item?.published || null,
-			published: item?.published || item?.changed || null,
-			headline: item?.headline || "",
-			description: item?.preamble || item?.push_message || "",
-			details,
-			url: item?.web_url || links.find((link) => link?.url)?.url || null,
-			source: item?.sender_name || "Krisinformation.se",
+			sent: timestamp(item.updated, item.changed, item.published),
+			published: timestamp(item.published, item.changed),
+			headline: text(item.headline),
+			description: text(item.preamble) || text(item.push_message),
+			details: text(item.body_text) || text(item.mobile_body),
+			...normalizeLinks(item.links, item.web_url),
+			source: text(item.sender_name) || "Krisinformation.se",
 			source_type: sourceType,
 			_entity_id: entityId,
 			_source_icon: contentIcon(sourceType, item)
 		};
-	}).filter((item) => item.identifier || item.headline || item.details);
+	}).filter((item) => item.identifier || item.headline || item.details || item.description || item.links.length);
 }
 function contentIcon(sourceType, item) {
 	if (sourceType === "news") return "mdi:newspaper-variant-outline";
-	const layoutIcon = String(item?.layout?.icon || "").toLowerCase();
+	const layoutIcon = text(item.layout?.icon).toLowerCase();
 	if (layoutIcon.includes("announcement")) return "mdi:bullhorn-outline";
 	if (layoutIcon.includes("warning")) return "mdi:alert-outline";
 	return "mdi:message-alert-outline";
 }
 function normalizeCapAlerts(alerts, language) {
 	if (!Array.isArray(alerts)) return [];
-	const langPref = (language || "sv").toLowerCase();
-	return alerts.map((a) => {
-		if (!isCapAlert(a)) {
-			const area = a.area || a.areas || "";
-			return {
-				...a,
-				area,
-				areas: area
-			};
-		}
-		const info = pickInfo(a.info, langPref);
-		const areaStr = joinUnique((Array.isArray(info?.area) ? info.area : []).map((x) => stringOrEmpty(x?.areaDesc))).join(", ");
-		const headline = stringOrEmpty(info?.headline);
-		const description = stringOrEmpty(info?.description);
-		const instruction = stringOrEmpty(info?.instruction);
-		const detailsParts = [];
-		if (description) detailsParts.push(description);
-		if (instruction) detailsParts.push(instruction);
-		if (info?.web) detailsParts.push(String(info.web));
+	const langPref = text(language).toLowerCase() || "sv";
+	return alerts.filter(isRecord).map((alert) => {
+		const info = pickInfo(alert.info, langPref) || alert;
+		const area = areaText(info.area || info.areas);
+		const description = text(info.description);
+		const instruction = text(info.instruction);
 		return {
-			severity: stringOrEmpty(info?.severity) || "Unknown",
-			event: stringOrEmpty(info?.event),
-			area: areaStr,
-			areas: areaStr,
-			sent: a.sent || info?.sent || info?.effective || info?.onset || null,
-			published: a.sent || info?.effective || info?.onset || null,
-			headline,
+			severity: text(info.severity) || "Unknown",
+			event: text(info.event),
+			area,
+			areas: area,
+			sent: timestamp(alert.sent, info.sent, info.effective, info.onset),
+			published: timestamp(alert.published, alert.sent, info.effective, info.onset),
+			headline: text(info.headline),
 			description,
-			details: detailsParts.join("\n\n"),
-			identifier: a.identifier,
-			url: info?.web || null,
-			source: a.sender || null,
-			expires: info?.expires || null,
-			urgency: info?.urgency || null,
-			certainty: info?.certainty || null
+			details: text(info.details) || [description, instruction].filter(Boolean).join("\n\n"),
+			identifier: text(alert.identifier),
+			incident_id: text(alert.incident_id),
+			...normalizeLinks(info.links || alert.links, info.web || info.web_url || alert.url),
+			source: text(alert.sender) || text(alert.source) || null,
+			senderName: text(info.senderName),
+			status: text(alert.status),
+			msgType: text(alert.msgType),
+			expires: text(info.expires) || null,
+			urgency: text(info.urgency) || null,
+			certainty: text(info.certainty) || null
 		};
-	}).filter((x) => x && (x.severity || x.event || x.area || x.details || x.description));
-}
-function isCapAlert(a) {
-	if (!a || typeof a !== "object") return false;
-	return !!(a.info || a.msgType || a.sender || a.identifier);
+	}).filter((item) => item.identifier || item.headline || item.event || item.area || item.details || item.severity !== "Unknown" || item.links.length);
 }
 function pickInfo(info, langPref) {
-	if (!info) return {};
-	if (Array.isArray(info)) {
-		const lp = String(langPref || "").toLowerCase();
-		const candidates = [
-			lp,
-			lp.split("-")[0],
-			"sv-se",
-			"sv",
-			"en-us",
-			"en"
-		];
-		for (const c of candidates) {
-			const found = info.find((i) => String(i?.language || "").toLowerCase() === c);
-			if (found) return found;
+	if (!Array.isArray(info)) return isRecord(info) ? info : null;
+	const entries = info.filter(isRecord);
+	for (const candidate of [
+		langPref,
+		langPref.split("-")[0],
+		"sv-se",
+		"sv",
+		"en-us",
+		"en"
+	]) {
+		const found = entries.find((entry) => text(entry.language).toLowerCase() === candidate);
+		if (found) return found;
+	}
+	return entries[0];
+}
+// src/actions.js
+var record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var nonempty = (value) => typeof value === "string" && value.trim().length > 0;
+var identifier = /^[a-z0-9_]+\.[a-z0-9_]+$/;
+var targetKeys = [
+	"entity_id",
+	"device_id",
+	"area_id",
+	"floor_id",
+	"label_id"
+];
+function requireValid(value) {
+	if (!value) throw new TypeError("Invalid dashboard action");
+}
+function validateTarget(target) {
+	requireValid(record(target) && Object.keys(target).length > 0);
+	for (const [key, value] of Object.entries(target)) {
+		const ids = Array.isArray(value) ? value : [value];
+		requireValid(targetKeys.includes(key) && ids.length && ids.every((id) => nonempty(id) && id === id.trim() && (key !== "entity_id" || identifier.test(id) || id === "all")));
+	}
+}
+function confirmAction(action, user, label) {
+	const confirm = action.confirmation;
+	if (confirm === void 0 || confirm === false) return true;
+	if (confirm === true) return window.confirm(label) === true;
+	requireValid(record(confirm) && Object.keys(confirm).every((key) => [
+		"text",
+		"title",
+		"exemptions"
+	].includes(key)));
+	for (const key of ["text", "title"]) if (key in confirm) requireValid(nonempty(confirm[key]));
+	if ("exemptions" in confirm) {
+		requireValid(Array.isArray(confirm.exemptions) && confirm.exemptions.every((item) => record(item) && nonempty(item.user)));
+		if (confirm.exemptions.some((item) => item.user === user?.id)) return true;
+	}
+	return window.confirm([confirm.title, confirm.text || label].filter(Boolean).join("\n\n")) === true;
+}
+function serviceCall(hass, action) {
+	requireValid(Object.keys(action).every((key) => [
+		"action",
+		"confirmation",
+		"perform_action",
+		"service",
+		"data",
+		"service_data",
+		"target"
+	].includes(key)));
+	const name = action.perform_action ?? action.service;
+	requireValid(typeof hass.callService === "function" && nonempty(name) && identifier.test(name));
+	if ("perform_action" in action && "service" in action) requireValid(action.perform_action === action.service);
+	const [domain, service] = name.split(".");
+	const data = action.data ?? action.service_data ?? {};
+	requireValid(record(data));
+	if ("data" in action) requireValid(record(action.data) && !("service_data" in action));
+	if ("service_data" in action) requireValid(record(action.service_data));
+	const embedded = Object.fromEntries(Object.entries(data).filter(([key]) => targetKeys.includes(key)));
+	if ("target" in action) {
+		validateTarget(action.target);
+		requireValid(Object.keys(embedded).length === 0);
+	} else if (Object.keys(embedded).length) validateTarget(embedded);
+	else {
+		const description = hass.services?.[domain]?.[service];
+		requireValid(record(description) && !description.target);
+	}
+	return () => hass.callService(domain, service, data, action.target);
+}
+function localPath(value) {
+	return nonempty(value) && /^\/(?!\/)/.test(value) && !/[\\\u0000-\u001f]/.test(value) && new URL(value, window.location.href).origin === window.location.origin;
+}
+async function performAction(card, action, entityId, label) {
+	requireValid(record(action));
+	let run;
+	switch (action.action) {
+		case "none": return;
+		case "call-service":
+		case "perform-action":
+			run = serviceCall(card.hass, action);
+			break;
+		case "more-info": {
+			const entity = action.entity ?? entityId;
+			requireValid(nonempty(entity) && identifier.test(entity));
+			run = () => card.dispatchEvent(new CustomEvent("hass-more-info", {
+				bubbles: true,
+				composed: true,
+				detail: { entityId: entity }
+			}));
+			break;
 		}
-		return info[0] || {};
+		case "navigate": {
+			const path = action.navigation_path;
+			requireValid(localPath(path));
+			requireValid(!("navigation_replace" in action) || typeof action.navigation_replace === "boolean");
+			run = () => {
+				const replace = action.navigation_replace === true;
+				if (!card.dispatchEvent(new CustomEvent("hass-navigate", {
+					bubbles: true,
+					composed: true,
+					cancelable: true,
+					detail: {
+						path,
+						replace
+					}
+				}))) return;
+				history[replace ? "replaceState" : "pushState"](null, "", path);
+				card.dispatchEvent(new Event("location-changed", {
+					bubbles: true,
+					composed: true
+				}));
+			};
+			break;
+		}
+		case "url": {
+			const url = action.url_path;
+			if (!localPath(url)) {
+				requireValid(nonempty(url) && /^https?:\/\//i.test(url) && !/[\\\u0000-\u001f]/.test(url));
+				const parsed = new URL(url);
+				requireValid(!parsed.username && !parsed.password);
+			}
+			run = () => {
+				window.open(url, "_blank", "noopener,noreferrer");
+			};
+			break;
+		}
+		default: throw new TypeError("Unsupported dashboard action");
 	}
-	return info || {};
+	const name = action.perform_action || action.service || action.action;
+	if (!confirmAction(action, card.hass?.user, label + " " + name + "?")) return;
+	await run();
 }
-function stringOrEmpty(v) {
-	return v == null ? "" : String(v);
-}
-function joinUnique(list) {
-	const set = /* @__PURE__ */ new Set();
-	for (const item of list || []) {
-		const s = stringOrEmpty(item).trim();
-		if (s) set.add(s);
+// src/gestures.js
+var RowGestures = class {
+	#active = /* @__PURE__ */ new Map();
+	#pending = /* @__PURE__ */ new Map();
+	start(event, key) {
+		if (event.button !== 0 || event.isPrimary === false) return;
+		this.#active.set(event.pointerId, {
+			node: event.currentTarget,
+			key,
+			time: performance.now(),
+			x: event.clientX,
+			y: event.clientY
+		});
 	}
-	return Array.from(set);
-}
+	cancel(event) {
+		this.#active.delete(event.pointerId);
+	}
+	move(event) {
+		const press = this.#active.get(event.pointerId);
+		if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) this.cancel(event);
+	}
+	finish(event, key, fire) {
+		this.move(event);
+		const press = this.#active.get(event.pointerId);
+		this.cancel(event);
+		const node = event.currentTarget;
+		if (event.button !== 0 || !press || press.node !== node || press.key !== key) return;
+		const pending = this.#pending.get(node);
+		clearTimeout(pending?.timer);
+		this.#pending.delete(node);
+		if (performance.now() - press.time >= 500) fire("hold");
+		else if (pending?.key === key) fire("double_tap");
+		else {
+			const timer = setTimeout(() => {
+				this.#pending.delete(node);
+				if (node.isConnected && node.dataset.row === key) fire("tap");
+			}, 250);
+			this.#pending.set(node, {
+				key,
+				timer
+			});
+		}
+	}
+	clear() {
+		this.#active.clear();
+		for (const pending of this.#pending.values()) clearTimeout(pending.timer);
+		this.#pending.clear();
+	}
+};
 // src/styles.js
 var styles = i$3`
   :host {
@@ -883,7 +1079,34 @@ var styles = i$3`
     flex-wrap: wrap;
     gap: 8px 12px;
   }
-  .details { margin-top: 6px; }
+  .row-action {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    cursor: pointer;
+    border-radius: inherit;
+    border: 0;
+    background: transparent;
+    touch-action: manipulation;
+  }
+  .details-toggle, .source-link {
+    position: relative;
+    z-index: 2;
+  }
+  .row-action:focus-visible, .details-toggle:focus-visible, .source-link:focus-visible {
+    outline: 2px solid var(--primary-color, currentColor);
+    outline-offset: 2px;
+  }
+  .details-toggle {
+    background: transparent;
+    border: none;
+    padding: 4px;
+    font: inherit;
+  }
+  .action-error { color: var(--error-color, currentColor); padding: 8px; }
+  .details { margin-top: 6px; overflow-wrap: anywhere; }
+  .details-text { white-space: pre-line; }
+  .source-link { display: block; width: fit-content; color: var(--primary-color); padding-block: 4px; }
   .details-toggle {
     color: var(--primary-color);
     cursor: pointer;
@@ -923,20 +1146,23 @@ var KrisinformationAlertCard = class extends i {
 		hass: {},
 		config: {},
 		_expanded: {},
-		_activeSource: {}
+		_activeSource: {},
+		_actionError: { state: true }
 	};
 	static styles = styles;
+	_gestures = new RowGestures();
 	setConfig(config) {
 		if (!config?.entity && !config?.news_entity && !config?.notices_entity) throw new Error("You must specify at least one Krisinformation entity.");
 		const normalized = this._normalizeConfig(config);
+		this._gestures.clear();
+		this._actionError = null;
 		this.config = normalized;
 		this._expanded = {};
 		this._activeSource = "all";
 	}
 	disconnectedCallback() {
 		super.disconnectedCallback();
-		clearTimeout(this._holdTimer);
-		clearTimeout(this._tapTimer);
+		this._gestures.clear();
 	}
 	getCardSize() {
 		const header = this._showHeader() ? 1 : 0;
@@ -1057,6 +1283,7 @@ var KrisinformationAlertCard = class extends i {
 		const alerts = this._visibleAlerts();
 		return b`
       <ha-card header=${this._showHeader() ? this.config.title || stateObj?.attributes?.friendly_name || "Krisinformation" : void 0}>
+        ${this._actionError ? b`<div class="action-error" role="alert">${this._actionError}</div>` : null}
         ${this._sourceFilterTemplate()}
         ${alerts.length === 0 ? b`<div class="empty">${t("no_items")}</div>` : b`<div class="alerts">${this._renderGrouped(alerts)}</div>`}
       </ha-card>
@@ -1094,7 +1321,7 @@ var KrisinformationAlertCard = class extends i {
 	_renderGrouped(alerts) {
 		const groupBy = this.config?.group_by || "none";
 		if (groupBy === "none") return alerts.map((item, idx) => this._renderAlert(item, idx));
-		const groups = {};
+		const groups = Object.create(null);
 		const getKey = (a) => {
 			if (groupBy === "area") return a.area || a.areas || "—";
 			if (groupBy === "severity") return a.severity || "Unknown";
@@ -1130,7 +1357,8 @@ var KrisinformationAlertCard = class extends i {
 	_renderAlert(item, idx) {
 		const t = this._t.bind(this);
 		const sevClass = this._severityClass(item);
-		const expanded = !!this._expanded[this._alertKey(item, idx)];
+		const key = this._alertKey(item, idx);
+		const expanded = !!this._expanded[key];
 		const showIcon = this.config.show_icon !== false;
 		const sevBgClass = this.config?.severity_background ? "bg-severity" : "";
 		const sourceType = item.source_type || "vma";
@@ -1143,7 +1371,12 @@ var KrisinformationAlertCard = class extends i {
 		const headline = item.headline || item.event || "";
 		const description = item.description || "";
 		const detailsText = String(item.details || description || "");
-		metaFields.text = this.config.show_details !== false && detailsText.trim().length > 0 ? this._markdown(detailsText) : null;
+		metaFields.text = this.config.show_details !== false && (detailsText.trim() || item.links?.length) ? b`
+          ${detailsText ? b`<div class="details-text">${detailsText}</div>` : null}
+          ${item.links?.map((link) => b`
+            <a class="source-link" href=${link.url} target="_blank" rel="noopener noreferrer">${link.text}</a>
+          `)}
+        ` : null;
 		const rawOrder = Array.isArray(this.config.meta_order) && this.config.meta_order.length ? this.config.meta_order : [
 			"area",
 			"type",
@@ -1170,13 +1403,23 @@ var KrisinformationAlertCard = class extends i {
 		return b`
       <div
         class="alert ${sevClass} source-${sourceType} ${sevBgClass} ${isCompact ? "compact" : ""}"
-        role="button"
-        tabindex="0"
-        aria-label="${item.headline || item.event || ""}"
-        @pointerdown=${(e) => this._onPointerDown(e)}
-        @pointerup=${(e) => this._onPointerUp(e, item)}
-        @keydown=${(e) => this._onKeydown(e, item)}
       >
+        <button type="button" class="row-action"
+          aria-label=${headline || description || t(sourceType)}
+          data-row=${key}
+          @pointerdown=${(e) => this._gestures.start(e, key)}
+          @pointermove=${(e) => this._gestures.move(e)}
+          @pointercancel=${(e) => this._gestures.cancel(e)}
+          @pointerleave=${(e) => this._gestures.cancel(e)}
+          @lostpointercapture=${(e) => this._gestures.cancel(e)}
+          @pointerup=${(e) => this._gestures.finish(e, key, (kind) => this._activate(kind, item))}
+          @keydown=${(e) => {
+			if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+		}}
+          @click=${(e) => {
+			if (e.detail === 0 && !e.pointerType) this._activate("tap", item);
+		}}
+        ></button>
         ${showIcon ? b`<div class="icon-col ${isCompact ? "compact" : ""}">${this._iconTemplate(item)}</div>` : b``}
         <div class="content ${isCompact ? "compact" : ""}">
           <div class="title">
@@ -1184,25 +1427,10 @@ var KrisinformationAlertCard = class extends i {
             <div class="headline ${isCompact ? "compact" : ""}">${headline || description || item.area || item.areas || ""}</div>
             ${showToggle ? b`
               <div class="toggle-col ${isCompact ? "compact" : ""}">
-                <div
-                  class="details-toggle compact"
-                  role="button"
-                  tabindex="0"
+                <button type="button" class="details-toggle compact"
                   aria-expanded="${expandedEffective}"
-                  title="${expandedEffective ? t("hide_details") : t("show_details")}"
                   @click=${(e) => this._toggleDetails(e, item, idx)}
-                  @pointerdown=${(e) => e.stopPropagation()}
-                  @pointerup=${(e) => e.stopPropagation()}
-                  @keydown=${(e) => {
-			if (e.key === "Enter" || e.key === " ") {
-				e.preventDefault();
-				this._toggleDetails(e, item, idx);
-			}
-			e.stopPropagation();
-		}}
-                >
-                  ${expandedEffective ? t("hide_details") : t("show_details")}
-                </div>
+                >${expandedEffective ? t("hide_details") : t("show_details")}</button>
               </div>
             ` : b``}
           </div>
@@ -1227,44 +1455,31 @@ var KrisinformationAlertCard = class extends i {
 			[key]: !this._expanded[key]
 		};
 	}
-	_onPointerDown(e) {
-		if (e.button !== 0) return;
-		clearTimeout(this._holdTimer);
-		this._holdFired = false;
-		this._holdTimer = setTimeout(() => {
-			this._holdFired = true;
-		}, 500);
-	}
-	_onPointerUp(e, item) {
-		if (e.button !== 0) return;
-		clearTimeout(this._holdTimer);
-		if (this._holdFired) {
-			this._runAction(this.config?.hold_action || this.config?.tap_action || { action: "more-info" }, item);
-			return;
-		}
-		const now = Date.now();
-		if (this._lastTap && now - this._lastTap < 250) {
-			this._lastTap = 0;
-			this._runAction(this.config?.double_tap_action || this.config?.tap_action || { action: "more-info" }, item);
-		} else {
-			this._lastTap = now;
-			clearTimeout(this._tapTimer);
-			this._tapTimer = setTimeout(() => {
-				if (this._lastTap && Date.now() - this._lastTap >= 250) {
-					this._lastTap = 0;
-					this._runAction(this.config?.tap_action || { action: "more-info" }, item);
-				}
-			}, 260);
-		}
-	}
-	_onKeydown(e, item) {
-		if (e.key === "Enter" || e.key === " ") {
-			e.preventDefault();
-			this._runAction(this.config?.tap_action || { action: "more-info" }, item);
+	async _activate(kind, item) {
+		const config = this.config;
+		const action = config[kind + "_action"];
+		const empty = action === void 0 || action && typeof action === "object" && !Array.isArray(action) && !Object.keys(action).length;
+		if (empty && kind === "hold") return;
+		if (empty && kind === "double_tap") return this._activate("tap", item);
+		this._actionError = null;
+		try {
+			await performAction(this, empty ? { action: "more-info" } : action, item._entity_id, this._t("confirm_action"));
+		} catch {
+			if (this.config === config) this._actionError = this._t("action_failed");
 		}
 	}
 	_alertKey(item, idx) {
-		return item.identifier ? `${String(item.source_type || "vma")}-${String(item.identifier)}` : `${String(item.severity || "")}-${String(item.area || item.areas || "")}-${String(item.sent || item.published || idx)}`;
+		return JSON.stringify([
+			item._entity_id,
+			item.incident_id,
+			item.identifier || null,
+			item.identifier ? null : [
+				item.headline,
+				item.area,
+				item.sent,
+				idx
+			]
+		]);
 	}
 	_fmtTs(value) {
 		return this._formatDate(value);
@@ -1390,7 +1605,12 @@ var KrisinformationAlertCard = class extends i {
 		return this.config?.show_header !== false;
 	}
 	shouldUpdate(changed) {
-		if (changed.has("config")) return true;
+		if ([
+			"config",
+			"_actionError",
+			"_expanded",
+			"_activeSource"
+		].some((key) => changed.has(key))) return true;
 		if (changed.has("hass")) {
 			const alerts = this._alerts();
 			const key = this._dateProfileKey() + JSON.stringify(alerts?.map((m) => [
@@ -1402,7 +1622,9 @@ var KrisinformationAlertCard = class extends i {
 				m.headline,
 				m.description,
 				m.details,
+				m.links,
 				m.identifier,
+				m.incident_id,
 				m.source_type
 			]));
 			if (this._lastKey !== key) {
@@ -1417,6 +1639,8 @@ var KrisinformationAlertCard = class extends i {
 		const lang = (this.hass?.language || this.hass?.locale?.language || "en").toLowerCase();
 		const dict = {
 			en: {
+				confirm_action: "Run action",
+				action_failed: "Action failed. Check the action, target, confirmation settings and your permissions.",
 				no_alerts: "No alerts",
 				no_items: "No current information",
 				all: "All",
@@ -1435,6 +1659,8 @@ var KrisinformationAlertCard = class extends i {
 				unknown: "Unknown"
 			},
 			sv: {
+				confirm_action: "Kör åtgärden",
+				action_failed: "Åtgärden misslyckades. Kontrollera åtgärd, mål, bekräftelse och behörigheter.",
 				no_alerts: "Inga varningar",
 				no_items: "Ingen aktuell information",
 				all: "Alla",
@@ -1453,14 +1679,7 @@ var KrisinformationAlertCard = class extends i {
 				unknown: "Okänt"
 			}
 		};
-		return (dict[lang] || dict.en)[key] || key;
-	}
-	_markdown(content) {
-		const text = String(content || "");
-		try {
-			if (customElements && customElements.get && customElements.get("ha-markdown")) return b`<ha-markdown breaks .content=${text} content=${text}></ha-markdown>`;
-		} catch (_) {}
-		return b`<div class="details-text">${text}</div>`;
+		return (dict[lang.split("-")[0]] || dict.en)[key] || key;
 	}
 	_normalizeConfig(config) {
 		const normalized = { ...config };
@@ -1548,43 +1767,6 @@ var KrisinformationAlertCard = class extends i {
 				"text"
 			]
 		};
-	}
-	_onRowAction(e, item) {
-		if ((e.composedPath?.()[0]?.tagName || "").toLowerCase() === "ha-markdown" || e.target && e.target.classList && e.target.classList.contains("details-toggle")) return;
-		const action = this.config?.tap_action || { action: "more-info" };
-		this._runAction(action, item);
-	}
-	_runAction(action, item) {
-		const a = action?.action || "more-info";
-		if (a === "none") return;
-		if (a === "more-info") {
-			const entityId = item?._entity_id || this.config.entity || this.config.news_entity || this.config.notices_entity;
-			const ev = new CustomEvent("hass-more-info", {
-				bubbles: true,
-				composed: true,
-				detail: { entityId }
-			});
-			this.dispatchEvent(ev);
-			return;
-		}
-		if (a === "navigate" && action.navigation_path) {
-			history.pushState(null, "", action.navigation_path);
-			const ev = new Event("location-changed", {
-				bubbles: true,
-				composed: true
-			});
-			this.dispatchEvent(ev);
-			return;
-		}
-		if (a === "url" && action.url_path) {
-			window.open(action.url_path, "_blank");
-			return;
-		}
-		if (a === "call-service" && action.service) {
-			const [domain, service] = action.service.split(".");
-			this.hass.callService(domain, service, action.service_data || {});
-			return;
-		}
 	}
 };
 // src/editor.js
@@ -1821,7 +2003,13 @@ var KrisinformationAlertCardEditor = class extends i {
 			"hold_action"
 		].map((name) => ({
 			name,
-			selector: { ui_action: {} }
+			selector: { ui_action: { actions: [
+				"none",
+				"more-info",
+				"navigate",
+				"url",
+				"perform-action"
+			] } }
 		}));
 		const data = {
 			entity: this._config.entity || "",

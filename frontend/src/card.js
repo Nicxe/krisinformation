@@ -1,5 +1,7 @@
 import { LitElement, html } from 'lit';
 import { normalizeCapAlerts, normalizeContentItems } from './normalize.js';
+import { performAction } from './actions.js';
+import { RowGestures } from './gestures.js';
 import { styles } from './styles.js';
 
 export class KrisinformationAlertCard extends LitElement {
@@ -8,15 +10,19 @@ export class KrisinformationAlertCard extends LitElement {
     config: {},
     _expanded: {},
     _activeSource: {},
+    _actionError: { state: true },
   };
 
   static styles = styles;
+  _gestures = new RowGestures();
 
   setConfig(config) {
     if (!config?.entity && !config?.news_entity && !config?.notices_entity) {
       throw new Error('You must specify at least one Krisinformation entity.');
     }
     const normalized = this._normalizeConfig(config);
+    this._gestures.clear();
+    this._actionError = null;
     this.config = normalized;
     this._expanded = {};
     this._activeSource = 'all';
@@ -24,9 +30,7 @@ export class KrisinformationAlertCard extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
-    // Rensa timers för att undvika minnesläckor
-    clearTimeout(this._holdTimer);
-    clearTimeout(this._tapTimer);
+    this._gestures.clear();
   }
 
   getCardSize() {
@@ -186,6 +190,7 @@ export class KrisinformationAlertCard extends LitElement {
 
     return html`
       <ha-card header=${header}>
+        ${this._actionError ? html`<div class="action-error" role="alert">${this._actionError}</div>` : null}
         ${this._sourceFilterTemplate()}
         ${alerts.length === 0
           ? html`<div class="empty">${t('no_items')}</div>`
@@ -233,7 +238,7 @@ export class KrisinformationAlertCard extends LitElement {
     }
 
     // Build group map based on requested key
-    const groups = {};
+    const groups = Object.create(null);
     const getKey = (a) => {
       if (groupBy === 'area') return a.area || a.areas || '—';
       if (groupBy === 'severity') return (a.severity || 'Unknown');
@@ -273,7 +278,8 @@ export class KrisinformationAlertCard extends LitElement {
   _renderAlert(item, idx) {
     const t = this._t.bind(this);
     const sevClass = this._severityClass(item);
-    const expanded = !!this._expanded[this._alertKey(item, idx)];
+    const key = this._alertKey(item, idx);
+    const expanded = !!this._expanded[key];
     const showIcon = this.config.show_icon !== false;
     const sevBgClass = this.config?.severity_background ? 'bg-severity' : '';
     const sourceType = item.source_type || 'vma';
@@ -296,8 +302,13 @@ export class KrisinformationAlertCard extends LitElement {
     const headline = item.headline || item.event || '';
     const description = item.description || '';
     const detailsText = String(item.details || description || '');
-    metaFields.text = (this.config.show_details !== false && detailsText.trim().length > 0)
-      ? this._markdown(detailsText)
+    metaFields.text = (this.config.show_details !== false && (detailsText.trim() || item.links?.length))
+      ? html`
+          ${detailsText ? html`<div class="details-text">${detailsText}</div>` : null}
+          ${item.links?.map((link) => html`
+            <a class="source-link" href=${link.url} target="_blank" rel="noopener noreferrer">${link.text}</a>
+          `)}
+        `
       : null;
 
     // Divider-driven meta layout (same concept as smhi-alert-card)
@@ -335,13 +346,19 @@ export class KrisinformationAlertCard extends LitElement {
     return html`
       <div
         class="alert ${sevClass} source-${sourceType} ${sevBgClass} ${isCompact ? 'compact' : ''}"
-        role="button"
-        tabindex="0"
-        aria-label="${item.headline || item.event || ''}"
-        @pointerdown=${(e) => this._onPointerDown(e)}
-        @pointerup=${(e) => this._onPointerUp(e, item)}
-        @keydown=${(e) => this._onKeydown(e, item)}
       >
+        <button type="button" class="row-action"
+          aria-label=${headline || description || t(sourceType)}
+          data-row=${key}
+          @pointerdown=${(e) => this._gestures.start(e, key)}
+          @pointermove=${(e) => this._gestures.move(e)}
+          @pointercancel=${(e) => this._gestures.cancel(e)}
+          @pointerleave=${(e) => this._gestures.cancel(e)}
+          @lostpointercapture=${(e) => this._gestures.cancel(e)}
+          @pointerup=${(e) => this._gestures.finish(e, key, (kind) => this._activate(kind, item))}
+          @keydown=${(e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); }}
+          @click=${(e) => { if (e.detail === 0 && !e.pointerType) this._activate('tap', item); }}
+        ></button>
         ${showIcon ? html`<div class="icon-col ${isCompact ? 'compact' : ''}">${this._iconTemplate(item)}</div>` : html``}
         <div class="content ${isCompact ? 'compact' : ''}">
           <div class="title">
@@ -351,25 +368,10 @@ export class KrisinformationAlertCard extends LitElement {
             <div class="headline ${isCompact ? 'compact' : ''}">${headline || description || (item.area || item.areas) || ''}</div>
             ${showToggle ? html`
               <div class="toggle-col ${isCompact ? 'compact' : ''}">
-                <div
-                  class="details-toggle compact"
-                  role="button"
-                  tabindex="0"
+                <button type="button" class="details-toggle compact"
                   aria-expanded="${expandedEffective}"
-                  title="${expandedEffective ? t('hide_details') : t('show_details')}"
                   @click=${(e) => this._toggleDetails(e, item, idx)}
-                  @pointerdown=${(e) => e.stopPropagation()}
-                  @pointerup=${(e) => e.stopPropagation()}
-                  @keydown=${(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      this._toggleDetails(e, item, idx);
-                    }
-                    e.stopPropagation();
-                  }}
-                >
-                  ${expandedEffective ? t('hide_details') : t('show_details')}
-                </div>
+                >${expandedEffective ? t('hide_details') : t('show_details')}</button>
               </div>
             ` : html``}
           </div>
@@ -395,49 +397,26 @@ export class KrisinformationAlertCard extends LitElement {
     this._expanded = { ...this._expanded, [key]: !this._expanded[key] };
   }
 
-  _onPointerDown(e) {
-    if (e.button !== 0) return;
-    clearTimeout(this._holdTimer);
-    this._holdFired = false;
-    this._holdTimer = setTimeout(() => {
-      this._holdFired = true;
-    }, 500);
-  }
-
-  _onPointerUp(e, item) {
-    if (e.button !== 0) return;
-    clearTimeout(this._holdTimer);
-    if (this._holdFired) {
-      this._runAction(this.config?.hold_action || this.config?.tap_action || { action: 'more-info' }, item);
-      return;
-    }
-    const now = Date.now();
-    if (this._lastTap && now - this._lastTap < 250) {
-      this._lastTap = 0;
-      this._runAction(this.config?.double_tap_action || this.config?.tap_action || { action: 'more-info' }, item);
-    } else {
-      this._lastTap = now;
-      clearTimeout(this._tapTimer);
-      this._tapTimer = setTimeout(() => {
-        if (this._lastTap && Date.now() - this._lastTap >= 250) {
-          this._lastTap = 0;
-          this._runAction(this.config?.tap_action || { action: 'more-info' }, item);
-        }
-      }, 260);
-    }
-  }
-
-  _onKeydown(e, item) {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      this._runAction(this.config?.tap_action || { action: 'more-info' }, item);
+  async _activate(kind, item) {
+    const config = this.config;
+    const action = config[kind + '_action'];
+    const empty = action === undefined || (action && typeof action === 'object' &&
+      !Array.isArray(action) && !Object.keys(action).length);
+    // Older versions of the editor saved {} for unset actions.
+    if (empty && kind === 'hold') return;
+    if (empty && kind === 'double_tap') return this._activate('tap', item);
+    this._actionError = null;
+    try {
+      await performAction(this, empty ? { action: 'more-info' } : action,
+        item._entity_id, this._t('confirm_action'));
+    } catch {
+      if (this.config === config) this._actionError = this._t('action_failed');
     }
   }
 
   _alertKey(item, idx) {
-    return item.identifier
-      ? `${String(item.source_type || 'vma')}-${String(item.identifier)}`
-      : `${String(item.severity || '')}-${String(item.area || item.areas || '')}-${String(item.sent || item.published || idx)}`;
+    return JSON.stringify([item._entity_id, item.incident_id, item.identifier || null,
+      item.identifier ? null : [item.headline, item.area, item.sent, idx]]);
   }
 
   _fmtTs(value) {
@@ -562,7 +541,7 @@ export class KrisinformationAlertCard extends LitElement {
   }
 
   shouldUpdate(changed) {
-    if (changed.has('config')) return true;
+    if (['config', '_actionError', '_expanded', '_activeSource'].some((key) => changed.has(key))) return true;
     if (changed.has('hass')) {
       const alerts = this._alerts();
       const key = this._dateProfileKey() + JSON.stringify(
@@ -575,7 +554,9 @@ export class KrisinformationAlertCard extends LitElement {
           m.headline,
           m.description,
           m.details,
+          m.links,
           m.identifier,
+          m.incident_id,
           m.source_type,
         ])
       );
@@ -592,6 +573,8 @@ export class KrisinformationAlertCard extends LitElement {
     const lang = (this.hass?.language || this.hass?.locale?.language || 'en').toLowerCase();
     const dict = {
       en: {
+        confirm_action: 'Run action',
+        action_failed: 'Action failed. Check the action, target, confirmation settings and your permissions.',
         no_alerts: 'No alerts',
         no_items: 'No current information',
         all: 'All',
@@ -610,6 +593,8 @@ export class KrisinformationAlertCard extends LitElement {
         unknown: 'Unknown',
       },
       sv: {
+        confirm_action: 'Kör åtgärden',
+        action_failed: 'Åtgärden misslyckades. Kontrollera åtgärd, mål, bekräftelse och behörigheter.',
         no_alerts: 'Inga varningar',
         no_items: 'Ingen aktuell information',
         all: 'Alla',
@@ -628,21 +613,7 @@ export class KrisinformationAlertCard extends LitElement {
         unknown: 'Okänt',
       },
     };
-    return (dict[lang] || dict.en)[key] || key;
-  }
-
-  _markdown(content) {
-    const text = String(content || '');
-    try {
-      // If ha-markdown is available, use it. Set both property and attribute to be safe.
-      // eslint-disable-next-line no-undef
-      if (customElements && customElements.get && customElements.get('ha-markdown')) {
-        return html`<ha-markdown breaks .content=${text} content=${text}></ha-markdown>`;
-      }
-    } catch (_) {
-      // ignore and fallback
-    }
-    return html`<div class="details-text">${text}</div>`;
+    return (dict[lang.split('-')[0]] || dict.en)[key] || key;
   }
 
   _normalizeConfig(config) {
@@ -733,40 +704,5 @@ export class KrisinformationAlertCard extends LitElement {
       // collapse inferred by divider; default puts text in details (after divider)
       meta_order: ['area', 'type', 'severity', 'sent', 'divider', 'text'],
     };
-  }
-
-  _onRowAction(e, item) {
-    const tag = (e.composedPath?.()[0]?.tagName || '').toLowerCase();
-    if (tag === 'ha-markdown' || (e.target && e.target.classList && e.target.classList.contains('details-toggle'))) {
-      return;
-    }
-    const action = this.config?.tap_action || { action: 'more-info' };
-    this._runAction(action, item);
-  }
-
-  _runAction(action, item) {
-    const a = action?.action || 'more-info';
-    if (a === 'none') return;
-    if (a === 'more-info') {
-      const entityId = item?._entity_id || this.config.entity || this.config.news_entity || this.config.notices_entity;
-      const ev = new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId } });
-      this.dispatchEvent(ev);
-      return;
-    }
-    if (a === 'navigate' && action.navigation_path) {
-      history.pushState(null, '', action.navigation_path);
-      const ev = new Event('location-changed', { bubbles: true, composed: true });
-      this.dispatchEvent(ev);
-      return;
-    }
-    if (a === 'url' && action.url_path) {
-      window.open(action.url_path, '_blank');
-      return;
-    }
-    if (a === 'call-service' && action.service) {
-      const [domain, service] = action.service.split('.');
-      this.hass.callService(domain, service, action.service_data || {});
-      return;
-    }
   }
 }

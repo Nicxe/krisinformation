@@ -1,0 +1,121 @@
+// Only dashboard configuration can request an action. Source fields never enter
+// service names, service data, targets, navigation paths or confirmation text.
+const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
+const identifier = /^[a-z0-9_]+\.[a-z0-9_]+$/;
+const targetKeys = ['entity_id', 'device_id', 'area_id', 'floor_id', 'label_id'];
+
+function requireValid(value) {
+  if (!value) throw new TypeError('Invalid dashboard action');
+}
+
+function validateTarget(target) {
+  requireValid(record(target) && Object.keys(target).length > 0);
+  for (const [key, value] of Object.entries(target)) {
+    const ids = Array.isArray(value) ? value : [value];
+    requireValid(targetKeys.includes(key) && ids.length && ids.every((id) =>
+      nonempty(id) && id === id.trim() && (key !== 'entity_id' || identifier.test(id) || id === 'all')
+    ));
+  }
+}
+
+function confirmAction(action, user, label) {
+  const confirm = action.confirmation;
+  if (confirm === undefined || confirm === false) return true;
+  if (confirm === true) return window.confirm(label) === true;
+  requireValid(record(confirm) && Object.keys(confirm).every((key) =>
+    ['text', 'title', 'exemptions'].includes(key)
+  ));
+  for (const key of ['text', 'title']) {
+    if (key in confirm) requireValid(nonempty(confirm[key]));
+  }
+  if ('exemptions' in confirm) {
+    requireValid(Array.isArray(confirm.exemptions) &&
+      confirm.exemptions.every((item) => record(item) && nonempty(item.user)));
+    if (confirm.exemptions.some((item) => item.user === user?.id)) return true;
+  }
+  return window.confirm([confirm.title, confirm.text || label].filter(Boolean).join('\n\n')) === true;
+}
+
+function serviceCall(hass, action) {
+  requireValid(Object.keys(action).every((key) => [
+    'action', 'confirmation', 'perform_action', 'service', 'data', 'service_data', 'target',
+  ].includes(key)));
+  const name = action.perform_action ?? action.service;
+  requireValid(typeof hass.callService === 'function' && nonempty(name) && identifier.test(name));
+  if ('perform_action' in action && 'service' in action) {
+    requireValid(action.perform_action === action.service);
+  }
+  const [domain, service] = name.split('.');
+  const data = action.data ?? action.service_data ?? {};
+  requireValid(record(data));
+  if ('data' in action) requireValid(record(action.data) && !('service_data' in action));
+  if ('service_data' in action) requireValid(record(action.service_data));
+  const embedded = Object.fromEntries(Object.entries(data).filter(([key]) => targetKeys.includes(key)));
+  if ('target' in action) {
+    validateTarget(action.target);
+    // Merging two destinations can silently replace a narrower target.
+    requireValid(Object.keys(embedded).length === 0);
+  } else if (Object.keys(embedded).length) {
+    validateTarget(embedded);
+  } else {
+    const description = hass.services?.[domain]?.[service];
+    requireValid(record(description) && !description.target);
+  }
+  return () => hass.callService(domain, service, data, action.target);
+}
+
+function localPath(value) {
+  return nonempty(value) && /^\/(?!\/)/.test(value) && !/[\\\u0000-\u001f]/.test(value) &&
+    new URL(value, window.location.href).origin === window.location.origin;
+}
+
+export async function performAction(card, action, entityId, label) {
+  requireValid(record(action));
+  let run;
+  switch (action.action) {
+    case 'none':
+      return;
+    case 'call-service':
+    case 'perform-action':
+      run = serviceCall(card.hass, action);
+      break;
+    case 'more-info': {
+      const entity = action.entity ?? entityId;
+      requireValid(nonempty(entity) && identifier.test(entity));
+      run = () => card.dispatchEvent(new CustomEvent('hass-more-info', {
+        bubbles: true, composed: true, detail: { entityId: entity },
+      }));
+      break;
+    }
+    case 'navigate': {
+      const path = action.navigation_path;
+      requireValid(localPath(path));
+      requireValid(!('navigation_replace' in action) || typeof action.navigation_replace === 'boolean');
+      run = () => {
+        const replace = action.navigation_replace === true;
+        if (!card.dispatchEvent(new CustomEvent('hass-navigate', {
+          bubbles: true, composed: true, cancelable: true, detail: { path, replace },
+        }))) return;
+        history[replace ? 'replaceState' : 'pushState'](null, '', path);
+        card.dispatchEvent(new Event('location-changed', { bubbles: true, composed: true }));
+      };
+      break;
+    }
+    case 'url': {
+      const url = action.url_path;
+      if (!localPath(url)) {
+        requireValid(nonempty(url) && /^https?:\/\//i.test(url) && !/[\\\u0000-\u001f]/.test(url));
+        const parsed = new URL(url);
+        requireValid(!parsed.username && !parsed.password);
+      }
+      run = () => { window.open(url, '_blank', 'noopener,noreferrer'); };
+      break;
+    }
+    default:
+      throw new TypeError('Unsupported dashboard action');
+  }
+  const name = action.perform_action || action.service || action.action;
+  if (!confirmAction(action, card.hass?.user, label + ' ' + name + '?')) return;
+  await run();
+}
