@@ -74,6 +74,8 @@ Entity IDs depend on your configured name and location. Use the state in automat
 | News and notices | One count per enabled source, limited by your filters and maximum items | `items` contains the list, `latest` the newest item or `null` |
 | Any of these | `unavailable` means Home Assistant cannot confirm the current state | Treat any previous messages as potentially out of date |
 
+A malformed VMA response or a source timestamp older than the last successful one makes both VMA entities unavailable. The integration keeps the previous snapshot for comparison. An unchanged source timestamp and a valid empty list are both allowed. Check for `unavailable` before using a zero count in an automation.
+
 News can include several days of history. An item in the list does not necessarily mean an emergency is ongoing. A news outage leaves VMA and notices available.
 
 News and notice items include text, dates, areas and links. Notices also include `is_smhi_weather_warning`. The lists and `latest` are available in dashboards and templates but excluded from recorder history.
