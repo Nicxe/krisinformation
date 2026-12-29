@@ -48,7 +48,10 @@ present when the list is disabled. A failed poll never represents a zero.
 An older feed timestamp always fails, even when CAP data is unchanged.
 Revision boundaries are scoped by entry, environment and area. They survive
 reloads when storage works, normally for at least 24 hours and through
-the latest known expiry. They do not restore an active state by themselves.
+the latest known expiry. If a superseded alert first appears while its
+boundary still exists, its later expiry also extends that boundary. Repeated
+older messages do not restart the 24-hour window. Stored revisions never
+restore an active state by themselves.
 
 ## Automation events and payloads
 

@@ -338,3 +338,32 @@ async def test_two_days_of_vma_transitions(
     )
     # Only the last day's six revision boundaries should remain.
     assert len(feed.coordinator._history.records) == 6
+
+
+@pytest.mark.parametrize("reload_entry", [False, True])
+async def test_cancel_before_longer_message(
+    vma_feed: VmaFeed, cap_alert: dict, freezer, reload_entry: bool
+) -> None:
+    """Seeing a superseded alert later extends protection through its expiry."""
+    feed = vma_feed
+    start = datetime.fromisoformat(CAP_TIME)
+    cap_alert["info"][0]["expires"] = (start + timedelta(hours=49)).isoformat()
+    cancel = followup(cap_alert, "Cancel", "closed", "2026-12-01T10:01:00Z")
+    await feed.start(snapshot(cancel))
+    _assert_states(feed, "0", "off")
+    for minute in (1, 1439, 1440, 1441):
+        now = start + timedelta(minutes=minute)
+        freezer.move_to(now)
+        await feed.poll(snapshot(cap_alert, timestamp=now.isoformat()))
+        _assert_states(feed, "0", "off")
+        assert not feed.events
+        if reload_entry and minute == 1:
+            feed.http.clear_requests()
+            feed.http.get(feed.url, json=snapshot(timestamp=now.isoformat()))
+            assert await feed.hass.config_entries.async_reload(feed.entry.entry_id)
+            await feed.hass.async_block_till_done()
+            _assert_states(feed, "0", "off")
+    later = followup(cap_alert, "Update", "new", now.isoformat())
+    await feed.poll(snapshot(later, timestamp=now.isoformat()))
+    _assert_states(feed, "1", "on")
+    assert [event.data["reason"] for event in feed.events] == ["updated"]

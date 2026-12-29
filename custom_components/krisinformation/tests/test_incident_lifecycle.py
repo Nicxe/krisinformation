@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
@@ -322,3 +324,81 @@ async def test_history_is_scoped_pruned_and_has_no_message_text(
     freezer.move_to("2026-12-03T11:00:00Z")
     await feed.poll(snapshot(timestamp="2026-12-03T11:00:00Z"))
     assert not await src._history.store.async_load()
+
+
+async def test_rejected_snapshot_cannot_extend_cancellation_history(
+    vma_feed: VmaFeed, cap_alert: dict
+) -> None:
+    """Learning A's expiry is atomic with validating the active revision of B."""
+    feed = vma_feed
+    feed.listen("krisinformation_missing_alert", "krisinformation_expired_alert")
+    b = {**deepcopy(cap_alert), "identifier": "message-b1", "incidents": "incident-b"}
+    current_b = followup(b, "Update", "message-b2", "2026-12-01T10:02:00Z")
+    cap_alert["info"][0]["expires"] = "2026-12-04T11:00:00Z"
+    cancel_a = followup(cap_alert, "Cancel", "closed-a", "2026-12-01T10:03:00Z")
+    await feed.start(snapshot(cancel_a, current_b))
+    _assert_active(feed, current_b)
+    history = feed.coordinator._history
+    previous = deepcopy(history.records)
+    stored = deepcopy(await history.store.async_load())
+
+    # A is processed first. A shallow copy must not leak its later deadline
+    # into the accepted history when the subsequent B revision is rejected.
+    await feed.poll(snapshot(cap_alert, b))
+    assert not feed.coordinator.last_update_success
+    assert isinstance(feed.coordinator.last_exception, UpdateFailed)
+    assert history.records == previous
+    assert await history.store.async_load() == stored
+    assert not feed.events
+
+    await feed.poll(snapshot(current_b))
+    _assert_active(feed, current_b)
+    assert await history.store.async_load() == stored
+    await feed.poll(snapshot(cap_alert, current_b))
+    _assert_active(feed, current_b)
+    assert history.records["incident-a"]["until"] > previous["incident-a"]["until"]
+    assert history.records["incident-b"] == previous["incident-b"]
+    assert await history.store.async_load() != stored
+    assert not feed.events
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_late_revisions_keep_longest_expiry_then_prune(
+    vma_feed: VmaFeed, cap_alert: dict, freezer, reverse: bool
+) -> None:
+    """Neither feed order nor the newest superseded message determines expiry."""
+    feed = vma_feed
+    feed.listen("krisinformation_missing_alert", "krisinformation_expired_alert")
+    cap_alert["info"][0]["expires"] = "2026-12-02T13:00:00Z"
+    longest = followup(cap_alert, "Update", "longest", "2026-12-01T10:01:00Z")
+    longest["info"][0]["expires"] = "2026-12-04T12:00:00+01:00"
+    latest = followup(longest, "Update", "shorter", "2026-12-01T10:02:00Z")
+    latest["info"][0]["expires"] = "2026-12-03T10:00:00Z"
+    cancel = followup(latest, "Cancel", "closed", "2026-12-01T10:03:00Z")
+    await feed.start(snapshot(cancel))
+    history = feed.coordinator._history
+    older = [cap_alert, longest, latest]
+    if reverse:
+        older.reverse()
+    await feed.poll(snapshot(*older))
+    _assert_active(feed)
+    # Seeing the shorter revision on its own must not shorten protection.
+    await feed.poll(snapshot(latest))
+    _assert_active(feed)
+
+    before = "2026-12-04T10:59:59Z"
+    freezer.move_to(before)
+    await feed.poll(snapshot(longest, timestamp=before))
+    _assert_active(feed)
+    assert history.records["incident-a"]["id"] == "closed"
+    assert await history.store.async_load()
+    assert not feed.events
+
+    # Repeated observations must not start a sliding 24-hour window.
+    expiry = "2026-12-04T11:00:00Z"
+    freezer.move_to(expiry)
+    await feed.poll(snapshot(timestamp=expiry))
+    _assert_active(feed)
+    assert not history.records
+    assert not await history.store.async_load()
+    assert not feed.events
