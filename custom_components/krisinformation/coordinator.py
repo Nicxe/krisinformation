@@ -13,8 +13,11 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import (
     KrisinformationApiClient,
+    KrisinformationApiConnectionError,
     KrisinformationApiError,
+    KrisinformationApiHttpError,
     KrisinformationApiRetry,
+    KrisinformationApiTimeoutError,
 )
 from .const import (
     CONF_LANGUAGE,
@@ -39,12 +42,33 @@ from .const import (
     NOTICES_UPDATE_INTERVAL_SECONDS,
 )
 from .helpers import county_code_for_location, content_matches_geography
-from .retry import source_retry
+from .health import SourceHealth
+from .retry import RetryPolicy, source_retry
 from .runtime_data import EntryGuard
 from .models import NewsItem, NoticeItem
 from .event_tracker import ContentEventTracker
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _content_failure(
+    error: KrisinformationApiError, health: SourceHealth, retry: RetryPolicy
+) -> UpdateFailed:
+    """Record a bounded category and only expose safe details to HA logs."""
+    if isinstance(error, KrisinformationApiRetry):
+        health.failure("rate_limited" if error.status == 429 else "unavailable")
+        return retry.defer(error.status, error.retry_after)
+    if isinstance(error, KrisinformationApiHttpError):
+        health.failure("http")
+        return UpdateFailed(f"HTTP {error.status}")
+    if isinstance(error, KrisinformationApiTimeoutError):
+        health.failure("timeout")
+        return UpdateFailed("Request timed out")
+    if isinstance(error, KrisinformationApiConnectionError):
+        health.failure("network")
+        return UpdateFailed("Connection failed")
+    health.failure("invalid_response")
+    return UpdateFailed("Invalid content feed response")
 
 
 def _entry_option(entry: ConfigEntry, key: str, default: Any) -> Any:
@@ -103,6 +127,7 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
         self._client = client
         self._entry = entry
         self._entry_guard = EntryGuard(entry)
+        self.health = SourceHealth()
         self.retry = source_retry(
             hass, entry.entry_id, "news", NEWS_UPDATE_INTERVAL_SECONDS
         )
@@ -118,6 +143,7 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
         self.retry.check()
         location = self._entry.data.get(CONF_MUNICIPALITY, MUNICIPALITY_DEFAULT)
         county_code = county_code_for_location(location)
+        self.health.attempt()
         try:
             items = await self._client.async_get_news(
                 language=_entry_option(self._entry, CONF_LANGUAGE, LANGUAGE_DEFAULT),
@@ -125,10 +151,8 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
                 all_counties=county_code is None,
                 days=_entry_option(self._entry, CONF_NEWS_DAYS, NEWS_DEFAULT_DAYS),
             )
-        except KrisinformationApiRetry as err:
-            raise self.retry.defer(err.status, err.retry_after) from err
         except KrisinformationApiError as err:
-            raise UpdateFailed(f"Unable to update Krisinformation news: {err}") from err
+            raise _content_failure(err, self.health, self.retry) from None
         if not self._entry_guard.current:
             return self.data or ()
         filtered = (
@@ -147,6 +171,7 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
         )
         filtered_items = tuple(filtered)
         self.retry.success()
+        self.health.success()
         if self._event_tracker:
             await self._event_tracker.async_process(
                 "news",
@@ -179,6 +204,7 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
         self._client = client
         self._entry = entry
         self._entry_guard = EntryGuard(entry)
+        self.health = SourceHealth()
         self.retry = source_retry(
             hass, entry.entry_id, "notices", NOTICES_UPDATE_INTERVAL_SECONDS
         )
@@ -196,18 +222,15 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
         self.retry.check()
         location = self._entry.data.get(CONF_MUNICIPALITY, MUNICIPALITY_DEFAULT)
         county_code = county_code_for_location(location)
+        self.health.attempt()
         try:
             items = await self._client.async_get_notices(
                 language=_entry_option(self._entry, CONF_LANGUAGE, LANGUAGE_DEFAULT),
                 county_codes=(county_code,) if county_code else None,
                 all_counties=county_code is None,
             )
-        except KrisinformationApiRetry as err:
-            raise self.retry.defer(err.status, err.retry_after) from err
         except KrisinformationApiError as err:
-            raise UpdateFailed(
-                f"Unable to update Krisinformation notices: {err}"
-            ) from err
+            raise _content_failure(err, self.health, self.retry) from None
         include_smhi_weather_warnings = _entry_option(
             self._entry,
             CONF_INCLUDE_SMHI_WEATHER_WARNINGS,
@@ -232,6 +255,7 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
         )
         filtered_items = tuple(filtered)
         self.retry.success()
+        self.health.success()
         if self._event_tracker:
             await self._event_tracker.async_process(
                 "notices",

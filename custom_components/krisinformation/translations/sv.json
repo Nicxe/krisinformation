@@ -106,7 +106,7 @@
   },
   "issues": {
     "test_event_migration": {
-      "title": "Uppdatera testautomationer för VMA i {entry}",
+      "title": "Uppdatera testautomationer för VMA",
       "description": "I testläget tar den här konfigurationen inte emot skarpa VMA. Välj **Ordinarie** under **VMA-flöde** för att ta emot skarpa VMA.\n\nÄndra händelsetypen i de automationer som ska reagera på testflödet. Använd följande namn för respektive händelse.\n\n- Nytt VMA `krisinformation_test_new_alert`\n- Uppdatering `krisinformation_test_updated_alert`\n- Avlysning `krisinformation_test_canceled_alert`\n\nKontrollera även automationer som reagerar på sensorernas tillstånd. Testdata kan fortfarande utlösa dem."
     }
   },

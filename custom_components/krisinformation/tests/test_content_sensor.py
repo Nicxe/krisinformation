@@ -132,7 +132,7 @@ async def test_content_sensors_expose_bounded_normalized_items(
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)
     assert set(diagnostics["sources"]) == {"vma", "news", "notices"}
     assert diagnostics["sources"]["news"]["last_success"] is True
-    assert len(diagnostics["sources"]["news"]["data"]) == 2
+    assert diagnostics["sources"]["news"]["count"] == 2
     assert diagnostics["sources"]["notices"]["update_interval"] == 300
 
 

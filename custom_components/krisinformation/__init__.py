@@ -74,6 +74,7 @@ from .coordinator import (
 )
 from .event_tracker import ContentEventTracker
 from .frontend import async_setup_frontend
+from .health import SourceHealth
 from .helpers import (
     legacy_location_slug,
     vma_active_unique_id,
@@ -82,7 +83,7 @@ from .helpers import (
 )
 from .retry import remove_retries, source_retry
 from .runtime_data import EntryGuard, KrisinformationRuntimeData
-from .vma import InvalidFeed, expired, resolve_incidents, validate_feed
+from .vma import InvalidFeed, OlderSnapshot, expired, resolve_incidents, validate_feed
 
 _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -134,7 +135,30 @@ def _get_geocode(selected: Optional[str]) -> str:
     return MUNICIPALITY_MAPPING.get(selected, "")
 
 
+@callback
+def _test_event_reminder(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Link the reminder to its entry without exporting a title or a location."""
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        f"test_event_migration_{entry.entry_id}",
+        config_entry_id=entry.entry_id,
+        is_fixable=False,
+        is_persistent=True,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="test_event_migration",
+    )
+
+
 async def async_setup(hass, config):
+    # Core exports all persistent issues for this domain, even for other entries.
+    registry = ir.async_get(hass)
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        issue = registry.async_get_issue(
+            DOMAIN, f"test_event_migration_{entry.entry_id}"
+        )
+        if issue and issue.translation_placeholders:
+            _test_event_reminder(hass, entry)
     await async_setup_frontend(hass)
     return True
 
@@ -305,7 +329,7 @@ async def _async_migrate_registry_identifiers(
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Migrate old entry to the latest version."""
     if entry.version == 1:
-        _LOGGER.debug("Migrating config entry from v1 to v2 for %s", entry.title)
+        _LOGGER.debug("Migrating config entry from v1 to v2")
 
         # Keep existing data as-is (name, municipality)
         new_data = {**entry.data}
@@ -326,9 +350,9 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             version=2,
         )
 
-        _LOGGER.info("Migration to v2 successful for %s", entry.title)
+        _LOGGER.info("Migration to v2 successful")
     if entry.version == 2:
-        _LOGGER.debug("Migrating config entry from v2 to v3 for %s", entry.title)
+        _LOGGER.debug("Migrating config entry from v2 to v3")
         # Ensure API environment option exists and defaults to production
         new_options = {**entry.options}
         if CONF_API_ENV not in new_options:
@@ -338,9 +362,9 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             options=new_options,
             version=3,
         )
-        _LOGGER.info("Migration to v3 successful for %s", entry.title)
+        _LOGGER.info("Migration to v3 successful")
     if entry.version == 3:
-        _LOGGER.debug("Migrating config entry from v3 to v4 for %s", entry.title)
+        _LOGGER.debug("Migrating config entry from v3 to v4")
         new_data = dict(entry.data)
         new_options = dict(entry.options)
         option_defaults = {
@@ -365,9 +389,9 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             options=new_options,
             version=4,
         )
-        _LOGGER.info("Migration to v4 successful for %s", entry.title)
+        _LOGGER.info("Migration to v4 successful")
     if entry.version == 4:
-        _LOGGER.debug("Migrating config entry from v4 to v5 for %s", entry.title)
+        _LOGGER.debug("Migrating config entry from v4 to v5")
         new_options = dict(entry.options)
         new_options.setdefault(
             CONF_INCLUDE_SMHI_WEATHER_WARNINGS,
@@ -378,23 +402,13 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             options=new_options,
             version=5,
         )
-        _LOGGER.info("Migration to v5 successful for %s", entry.title)
+        _LOGGER.info("Migration to v5 successful")
     if entry.version == 5 and entry.minor_version < 2:
         if (
             entry.options.get(CONF_API_ENV, entry.data.get(CONF_API_ENV))
             == API_ENV_TEST
         ):
-            ir.async_create_issue(
-                hass,
-                DOMAIN,
-                f"test_event_migration_{entry.entry_id}",
-                config_entry_id=entry.entry_id,
-                is_fixable=False,
-                is_persistent=True,
-                severity=ir.IssueSeverity.WARNING,
-                translation_key="test_event_migration",
-                translation_placeholders={"entry": entry.title},
-            )
+            _test_event_reminder(hass, entry)
         hass.config_entries.async_update_entry(entry, minor_version=2)
     return True
 
@@ -423,6 +437,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
 
         self._user_agent = self._compose_user_agent()
 
+        self.health = SourceHealth()
         self.retry = source_retry(
             hass,
             config_entry.entry_id,
@@ -474,42 +489,58 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         self.retry.check()
         url, params = self._compose_url_and_params()
         headers = self._build_headers()
+        self.health.attempt()
         try:
             async with asyncio.timeout(DEFAULT_TIMEOUT_SECONDS):
                 async with self.session.get(
                     url, params=params, headers=headers
                 ) as response:
+                    self.health.observe_headers(response.headers)
                     if response.status in (429, 503):
+                        self.health.failure(
+                            "rate_limited" if response.status == 429 else "unavailable"
+                        )
                         raise self.retry.defer(
                             response.status, response.headers.get("Retry-After")
                         )
                     response.raise_for_status()
                     data = await response.json()
-        except asyncio.TimeoutError as err:
+        except asyncio.TimeoutError:
+            self.health.failure("timeout")
             raise UpdateFailed(
                 f"VMA API request timed out after {DEFAULT_TIMEOUT_SECONDS} seconds"
-            ) from err
+            ) from None
         except UpdateFailed:
             raise
         except ClientResponseError as err:
-            raise UpdateFailed(
-                f"VMA API returned HTTP {err.status}: {err.message}"
-            ) from err
-        except ClientError as err:
-            raise UpdateFailed(f"VMA API network error: {err}") from err
-        except (ValueError, TypeError) as err:
-            raise UpdateFailed("Invalid VMA response encoding") from err
+            if 200 <= err.status < 300:
+                self.health.failure("invalid_response")
+                raise UpdateFailed("Invalid VMA response encoding") from None
+            self.health.failure("http")
+            raise UpdateFailed(f"VMA API returned HTTP {err.status}") from None
+        except ClientError:
+            self.health.failure("network")
+            raise UpdateFailed("VMA API network error") from None
+        except (ValueError, TypeError):
+            self.health.failure("invalid_response")
+            raise UpdateFailed("Invalid VMA response encoding") from None
 
         if not self._entry_guard.current:
             return self.data
         try:
             timestamp = validate_feed(data, self._source_timestamp)
         except InvalidFeed as err:
+            self.health.failure(
+                "older_snapshot"
+                if isinstance(err, OlderSnapshot)
+                else "invalid_response"
+            )
             raise UpdateFailed(f"Invalid VMA response: {err}") from err
 
         normalized = self._normalize_data(data, self._get_language())
         result = self._process_snapshot(normalized)
         self.retry.success()
+        self.health.success()
         self._source_timestamp = timestamp
         return result
 

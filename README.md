@@ -86,6 +86,16 @@ A problem loading saved article history starts a silent comparison in memory. Se
 
 News and notice items include text, dates, areas and links. Notices also include `is_smhi_weather_warning`. The lists and `latest` are available in dashboards and templates but excluded from recorder history.
 
+### Troubleshoot a missing feed
+
+Download diagnostics from the integration entry under **Settings → Devices & services**. Under `data.sources`, check `enabled`, `environment` and `last_success` before using `count`. A failed request retains the last known count. An unknown count is null. Each source reports attempt, success and failure times in UTC since the entry loaded. These times stay out of entity attributes so unchanged polls do not generate state changes.
+
+- `older_snapshot` means SR supplied a timestamp older than the accepted response. Wait for a current response. A repeated timestamp is valid.
+- `rate_limited` or `unavailable` can include a `retry_at` deadline. This is the earliest permitted request. The actual poll may run later.
+- The VMA version fields and warning flag describe the last HTTP response. No warning text is copied. A false `storage_healthy` means content history may be incomplete on restart.
+
+The integration omits settings, location and article text from its diagnostic data. Home Assistant adds system information, component versions, identifiers and repair details to the download. Review the complete file before sharing.
+
 ## Lovelace card
 
 The integration copies its bundled card to `config/www/krisinformation-alert-card.js` and maintains a cache-busted Lovelace module resource automatically. Reload the browser once after installing or updating.

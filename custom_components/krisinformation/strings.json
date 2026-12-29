@@ -104,7 +104,7 @@
   },
   "issues": {
     "test_event_migration": {
-      "title": "Update VMA test automations for {entry}",
+      "title": "Update VMA test automations",
       "description": "This entry receives no live VMA alerts in test mode. Select **Live** under **VMA feed** to receive live alerts.\n\nChange the event type in any automation intended to respond to the test feed. Use the corresponding event name below.\n\n- New alert `krisinformation_test_new_alert`\n- Update `krisinformation_test_updated_alert`\n- Cancellation `krisinformation_test_canceled_alert`\n\nAlso check automations based on sensor states. Test data can still trigger them."
     }
   },
