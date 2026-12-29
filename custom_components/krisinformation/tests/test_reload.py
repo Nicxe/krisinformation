@@ -70,7 +70,7 @@ async def _start(
     _mock_sources(http, down=down)
     loaded = await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    assert loaded is not down
+    assert loaded == (not down)
     expected = ConfigEntryState.SETUP_RETRY if down else ConfigEntryState.LOADED
     assert entry.state is expected
     _assert_one_refresh(http)
@@ -162,6 +162,12 @@ async def test_cancel_or_unchanged_does_not_reload(
     await _edit(hass, entry, flow, changes)
     assert aioclient_mock.call_count == 0
     assert (entry.title, entry.data, entry.options, entry.state) == before
+    if down:
+        # A no-op must leave the existing scheduled retry in place.
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=2))
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert entry.state is ConfigEntryState.LOADED
+        _assert_one_refresh(aioclient_mock)
 
 
 @pytest.mark.parametrize("flow", ["options", "reconfigure"])
@@ -180,6 +186,6 @@ async def test_edit_while_waiting_for_setup_resumes_once(
     _assert_one_refresh(aioclient_mock)
 
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=2))
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     _assert_one_refresh(aioclient_mock)
     assert _entity_ids(hass, entry) == ids
