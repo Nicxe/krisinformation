@@ -13,6 +13,7 @@ const editorText = {
   icon: ['Custom icon', 'Egen ikon'],
   icon_color: ['Icon color (CSS)', 'Ikonfärg (CSS)'],
   max_items: ['Maximum items on the card', 'Maximalt antal poster på kortet'],
+  vma_first: ['Prioritize VMA alerts', 'Prioritera VMA'],
   sort_order: ['Sort order', 'Sortering'],
   time_desc: ['Newest first', 'Nyaste först'],
   severity_then_time: ['Severity, then time', 'Allvarlighetsgrad, sedan tid'],
@@ -48,6 +49,10 @@ const editorText = {
   down: ['Move down', 'Flytta ned'],
   icon_help: ['Leave blank to use the source icon.', 'Lämna tomt för att använda källans ikon.'],
   max_items_help: ['Use 0 to show all matching items.', 'Ange 0 för att visa alla matchande poster.'],
+  vma_first_help: [
+    'The card selects VMA alerts that match your filters first, then applies the item limit. Your sort order applies separately to VMA and other items. Grouping still applies.',
+    'Kortet väljer först VMA som matchar dina filter och begränsar sedan antalet poster. VMA och övriga poster sorteras var för sig enligt ditt val. Grupperingen gäller fortfarande.',
+  ],
   filter_severities_help: [
     'Leave empty for all levels. Include Unknown to show news and notices.',
     'Lämna tomt för alla nivåer. Välj även Okänd för att visa nyheter och notiser.',
@@ -134,6 +139,7 @@ export class KrisinformationAlertCardEditor extends LitElement {
       { name: 'icon', selector: { text: {} } },
       { name: 'icon_color', selector: { text: {} } },
       { name: 'max_items', selector: { number: { min: 0, mode: 'box' } } },
+      { name: 'vma_first', selector: { boolean: {} } },
       { name: 'sort_order', selector: { select: {
         mode: 'dropdown', options: options('time_desc', 'severity_then_time', 'type_then_time'),
       } } },
@@ -167,6 +173,7 @@ export class KrisinformationAlertCardEditor extends LitElement {
       icon: this._config.icon || '',
       icon_color: this._config.icon_color || '',
       max_items: this._config.max_items ?? 0,
+      vma_first: this._config.vma_first === true,
       sort_order: this._config.sort_order || 'time_desc',
       date_format: this._config.date_format || 'locale',
       group_by: this._config.group_by || 'none',

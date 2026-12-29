@@ -6,7 +6,7 @@
   "scripts": {
     "build": "node build.mjs",
     "check": "node build.mjs --check",
-    "test": "node tests/browser.mjs && node tests/actions.mjs && node tests/links.mjs && node tests/availability.mjs"
+    "test": "node tests/browser.mjs && node tests/actions.mjs && node tests/links.mjs && node tests/availability.mjs && node tests/filters.mjs"
   },
   "dependencies": {
     "lit": "3.3.3"

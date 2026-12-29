@@ -1268,7 +1268,8 @@ var styles = i$3`
     font-size: 0.9em;
     white-space: nowrap;
   }
-  .empty {
+  .item-limit { font-size: .9em; font-variant-numeric: tabular-nums; }
+  .item-limit, .empty {
     color: var(--secondary-text-color);
     padding: 8px var(--kris-alert-outer-padding, 0px);
   }
@@ -1380,26 +1381,33 @@ var KrisinformationAlertCard = class extends i {
 		if (this.config?.notices_entity) sources.push("notices");
 		return sources;
 	}
+	_includedSources() {
+		const allowed = (this.config?.filter_sources || []).map((s) => String(s).toLowerCase());
+		return this._configuredSources().filter((s) => !allowed.length || allowed.includes(s));
+	}
 	_showSourceFilter() {
-		return this.config?.show_source_filter !== false && this._configuredSources().length > 1;
+		return this.config?.show_source_filter !== false && this._includedSources().length > 1;
 	}
 	_visibleAlerts() {
+		return this._feed().visible;
+	}
+	_feed() {
 		const alerts = this._alerts();
-		if (!Array.isArray(alerts)) return [];
 		const cfg = this.config || {};
-		const filterSev = (cfg.filter_severities || []).map((s) => String(s).toLowerCase());
-		const filterAreas = (cfg.filter_areas || []).map((s) => String(s).toLowerCase());
-		const filterSources = (cfg.filter_sources || []).map((s) => String(s).toLowerCase());
-		const sorted = [...alerts.filter((a) => {
-			const sev = String(a.severity || "").toLowerCase();
-			const area = String(a.area || a.areas || "").toLowerCase();
-			const source = String(a.source_type || "vma").toLowerCase();
-			const sevOk = filterSev.length === 0 || filterSev.includes(sev);
-			const areaOk = filterAreas.length === 0 || filterAreas.some((x) => area.includes(x));
-			const sourceOk = filterSources.length === 0 || filterSources.includes(source);
-			const activeOk = !this._activeSource || this._activeSource === "all" || this._activeSource === source;
-			return sevOk && areaOk && sourceOk && activeOk;
-		})].sort((a, b) => {
+		const sources = this._includedSources();
+		const active = this._showSourceFilter() && sources.includes(this._activeSource) ? this._activeSource : "all";
+		const inView = (item) => active === "all" || active === item.source_type;
+		const severities = (cfg.filter_severities || []).map((s) => String(s).toLowerCase());
+		const areas = (cfg.filter_areas || []).map((s) => String(s).toLowerCase());
+		const matches = alerts.filter((item) => {
+			const area = String(item.area || item.areas || "").toLowerCase();
+			return sources.includes(item.source_type) && (!severities.length || severities.includes(item.severity.toLowerCase())) && (!areas.length || areas.some((name) => area.includes(name)));
+		});
+		const sorted = matches.filter(inView).sort((a, b) => {
+			if (cfg.vma_first === true) {
+				const priority = Number(b.source_type === "vma") - Number(a.source_type === "vma");
+				if (priority) return priority;
+			}
 			const order = cfg.sort_order || "time_desc";
 			if (order === "severity_then_time") {
 				const as = this._severityRank(a);
@@ -1414,7 +1422,14 @@ var KrisinformationAlertCard = class extends i {
 			return new Date(b.sent || b.updated || b.changed || b.published || 0).getTime() - at;
 		});
 		const max = Number(cfg.max_items || 0);
-		return max > 0 ? sorted.slice(0, max) : sorted;
+		return {
+			sources,
+			active,
+			matches,
+			total: sorted.length,
+			filteredOut: !sorted.length && alerts.some(inView),
+			visible: max >= 1 ? sorted.slice(0, max) : sorted
+		};
 	}
 	_severityRank(item) {
 		switch (String(item?.severity || "").toLowerCase()) {
@@ -1445,15 +1460,17 @@ var KrisinformationAlertCard = class extends i {
 		const primaryEntity = this.config.entity || this.config.news_entity || this.config.notices_entity;
 		const stateObj = this.hass.states?.[primaryEntity];
 		const t = this._t.bind(this);
-		const alerts = this._visibleAlerts();
+		const feed = this._feed();
+		const alerts = feed.visible;
 		return b`
       <ha-card header=${this._showHeader() ? this.config.title || stateObj?.attributes?.friendly_name || "Krisinformation" : void 0}>
         ${this._actionError ? b`<div class="action-error" role="alert">${this._actionError}</div>` : null}
         <div class="source-statuses" role="status">
           ${this._configuredSources().map((source) => this._sourceStatus(source))}
         </div>
-        ${this._sourceFilterTemplate()}
-        ${alerts.length === 0 ? this._alerts().some((item) => this._activeSource === "all" || this._activeSource === item.source_type) ? b`<div class="empty filtered">${t("filtered")}</div>` : null : b`<div class="alerts">${this._renderGrouped(alerts)}</div>`}
+        ${this._sourceFilterTemplate(feed)}
+        ${alerts.length < feed.total ? b`<div class="item-limit" role="status">${t("showing")} ${alerts.length} ${t("of")} ${feed.total}</div>` : null}
+        ${alerts.length === 0 ? feed.filteredOut ? b`<div class="empty filtered">${t("filtered")}</div>` : null : b`<div class="alerts">${this._renderGrouped(alerts)}</div>`}
       </ha-card>
     `;
 	}
@@ -1481,29 +1498,27 @@ var KrisinformationAlertCard = class extends i {
       </div>
     `;
 	}
-	_sourceFilterTemplate() {
+	_sourceFilterTemplate({ sources, active, matches }) {
 		if (!this._showSourceFilter()) return b``;
-		const configuredFilter = (this.config.filter_sources || []).map((source) => String(source).toLowerCase());
-		const sources = this._configuredSources().filter((source) => configuredFilter.length === 0 || configuredFilter.includes(source));
-		if (sources.length <= 1) return b``;
-		const items = this._alerts();
+		const readable = (source) => ["available", "empty"].includes(this._status(source));
 		const buttons = ["all", ...sources];
 		return b`
       <nav class="source-filter" aria-label="${this._t("filter_by_source")}">
         ${buttons.map((source) => {
-			const count = source === "all" ? items.filter((item) => sources.includes(item.source_type || "vma")).length : items.filter((item) => (item.source_type || "vma") === source).length;
-			const active = (this._activeSource || "all") === source;
+			const known = source === "all" ? sources.some(readable) : readable(source);
+			const count = source === "all" ? matches.length : matches.filter((item) => item.source_type === source).length;
+			const selected = active === source;
 			return b`
             <button
               type="button"
-              class="source-chip ${active ? "active" : ""}"
-              aria-pressed=${active}
+              class="source-chip ${selected ? "active" : ""}"
+              aria-pressed=${selected}
               @click=${() => {
 				this._activeSource = source;
 			}}
             >
               <span>${this._t(source)}</span>
-              <span class="source-count">${source !== "all" && !["available", "empty"].includes(this._status(source)) ? "—" : count}</span>
+              <span class="source-count">${known ? count : "—"}</span>
             </button>
           `;
 		})}
@@ -1844,7 +1859,9 @@ var KrisinformationAlertCard = class extends i {
 				missing: "Sensor missing. Check card settings.",
 				unavailable: "Cannot check this feed",
 				invalid: "Invalid sensor data",
-				filtered: "No matches. Check the filters in card settings.",
+				filtered: "No matches. Clear filters in card settings to see all items.",
+				showing: "Showing",
+				of: "of",
 				configure: "Choose a sensor in the card editor.",
 				checked: "Last successful check",
 				exercise: "Exercise",
@@ -1883,7 +1900,9 @@ var KrisinformationAlertCard = class extends i {
 				missing: "Sensorn saknas. Kontrollera kortets inställningar.",
 				unavailable: "Källan kan inte kontrolleras",
 				invalid: "Ogiltiga sensordata",
-				filtered: "Inga träffar. Kontrollera filtren i kortets inställningar.",
+				filtered: "Inga träffar. Rensa filtren i kortets inställningar för att visa alla poster.",
+				showing: "Visar",
+				of: "av",
 				configure: "Välj en sensor i kortets redigerare.",
 				checked: "Senaste lyckade kontroll",
 				exercise: "Övning",
@@ -1919,6 +1938,7 @@ var KrisinformationAlertCard = class extends i {
 		if (normalized.show_source_filter === void 0) normalized.show_source_filter = true;
 		if (normalized.show_icon === void 0) normalized.show_icon = true;
 		if (normalized.severity_background === void 0) normalized.severity_background = false;
+		if (normalized.vma_first === void 0) normalized.vma_first = false;
 		if (normalized.max_items === void 0) normalized.max_items = 0;
 		if (normalized.sort_order === void 0) normalized.sort_order = "time_desc";
 		if (normalized.date_format === void 0) normalized.date_format = "locale";
@@ -1967,6 +1987,7 @@ var KrisinformationAlertCard = class extends i {
 			severity_background: false,
 			icon: "",
 			max_items: 0,
+			vma_first: false,
 			sort_order: "time_desc",
 			date_format: "locale",
 			group_by: "none",
@@ -2003,6 +2024,7 @@ var editorText = {
 	icon: ["Custom icon", "Egen ikon"],
 	icon_color: ["Icon color (CSS)", "Ikonfärg (CSS)"],
 	max_items: ["Maximum items on the card", "Maximalt antal poster på kortet"],
+	vma_first: ["Prioritize VMA alerts", "Prioritera VMA"],
 	sort_order: ["Sort order", "Sortering"],
 	time_desc: ["Newest first", "Nyaste först"],
 	severity_then_time: ["Severity, then time", "Allvarlighetsgrad, sedan tid"],
@@ -2038,6 +2060,7 @@ var editorText = {
 	down: ["Move down", "Flytta ned"],
 	icon_help: ["Leave blank to use the source icon.", "Lämna tomt för att använda källans ikon."],
 	max_items_help: ["Use 0 to show all matching items.", "Ange 0 för att visa alla matchande poster."],
+	vma_first_help: ["The card selects VMA alerts that match your filters first, then applies the item limit. Your sort order applies separately to VMA and other items. Grouping still applies.", "Kortet väljer först VMA som matchar dina filter och begränsar sedan antalet poster. VMA och övriga poster sorteras var för sig enligt ditt val. Grupperingen gäller fortfarande."],
 	filter_severities_help: ["Leave empty for all levels. Include Unknown to show news and notices.", "Lämna tomt för alla nivåer. Välj även Okänd för att visa nyheter och notiser."],
 	filter_areas_help: ["Match part of an area name on this card only. Separate names with commas. Leave empty for all areas in your sensors.", "Sök på en del av områdets namn på kortet. Separera namn med kommatecken. Lämna tomt för alla områden i sensorerna."],
 	filter_sources_help: ["Leave empty for all selected sensors.", "Lämna tomt för att visa alla valda sensorer."]
@@ -2175,6 +2198,10 @@ var KrisinformationAlertCardEditor = class extends i {
 				} }
 			},
 			{
+				name: "vma_first",
+				selector: { boolean: {} }
+			},
+			{
 				name: "sort_order",
 				selector: { select: {
 					mode: "dropdown",
@@ -2244,6 +2271,7 @@ var KrisinformationAlertCardEditor = class extends i {
 			icon: this._config.icon || "",
 			icon_color: this._config.icon_color || "",
 			max_items: this._config.max_items ?? 0,
+			vma_first: this._config.vma_first === true,
 			sort_order: this._config.sort_order || "time_desc",
 			date_format: this._config.date_format || "locale",
 			group_by: this._config.group_by || "none",
