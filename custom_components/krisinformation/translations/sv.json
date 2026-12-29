@@ -98,6 +98,11 @@
       "whole_number": "Ange ett heltal."
     }
   },
+  "exceptions": {
+    "sources_unavailable": {
+      "message": "Ingen aktiverad informationskälla svarade med giltiga data. Kontrollera nätverksanslutningen. Home Assistant försöker igen automatiskt."
+    }
+  },
   "issues": {
     "test_event_migration": {
       "title": "Uppdatera testautomationer för VMA i {entry}",

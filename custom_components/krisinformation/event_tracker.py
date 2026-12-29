@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
+import re
 from typing import Any, Literal
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 
 from .const import (
@@ -24,6 +27,15 @@ from .models import NewsItem, NoticeItem
 
 ContentSource = Literal["news", "notices"]
 ContentItem = NewsItem | NoticeItem
+_LOGGER = logging.getLogger(__name__)
+_STORE_ERRORS = (
+    HomeAssistantError,
+    OSError,
+    ValueError,
+    TypeError,
+    KeyError,
+    NotImplementedError,
+)
 
 _EVENT_TYPES = {
     "news": {
@@ -39,22 +51,78 @@ _EVENT_TYPES = {
 }
 
 
+def _valid_snapshot(snapshot: Any) -> bool:
+    """Validate persisted identifiers and revisions before treating them as events."""
+    return (
+        isinstance(snapshot, dict)
+        and snapshot.keys() == {"scope", "items"}
+        and isinstance(snapshot["scope"], str)
+        and bool(snapshot["scope"])
+        and isinstance(snapshot["items"], dict)
+        and all(
+            isinstance(key, str)
+            and key.strip()
+            and isinstance(value, str)
+            and re.fullmatch(r"[a-f0-9]{64}", value)
+            for key, value in snapshot["items"].items()
+        )
+    )
+
+
 class ContentEventTracker:
     """Diff filtered API snapshots and persist fingerprints across restarts."""
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         self._hass = hass
         self._entry_id = entry_id
-        self._store = Store[dict[str, Any]](
-            hass, 1, f"{DOMAIN}.{entry_id}.content_events"
+        self._store: Store[dict[str, Any]] = Store(
+            hass, 1, f"{DOMAIN}.{entry_id}.content_events", atomic_writes=True
         )
         self._state: dict[str, Any] = {}
         self._lock = asyncio.Lock()
+        self._writable = False
+        self._save_failed = False
+
+    @property
+    def storage_healthy(self) -> bool:
+        """Return whether the on-disk history can be used across restarts."""
+        return self._writable and not self._save_failed
 
     async def async_load(self) -> None:
-        """Load the last successful snapshots."""
-        loaded = await self._store.async_load()
-        self._state = loaded if isinstance(loaded, dict) else {}
+        """Keep valid snapshots but never overwrite data we could not read."""
+        try:
+            loaded = await self._store.async_load()
+        except _STORE_ERRORS:
+            _LOGGER.warning("Cannot read content history, tracking changes in memory")
+            return
+        if loaded is None:
+            self._writable = True
+            return
+        if isinstance(loaded, dict):
+            self._state = {
+                source: snapshot
+                for source, snapshot in loaded.items()
+                if source in _EVENT_TYPES and _valid_snapshot(snapshot)
+            }
+            self._writable = len(self._state) == len(loaded)
+        if not self._writable:
+            _LOGGER.warning("Cannot read content history, tracking changes in memory")
+
+    async def _async_save(self) -> None:
+        """Retry failed saves on the next successful poll, even if unchanged."""
+        if not self._writable:
+            return
+        try:
+            await self._store.async_save(self._state.copy())
+            # Core may log a write failure without raising it to the caller.
+            saved = await self._store.async_load() == self._state
+        except _STORE_ERRORS:
+            saved = False
+        if not saved and not self._save_failed:
+            _LOGGER.warning("Cannot save content history, tracking changes in memory")
+        elif saved and self._save_failed:
+            _LOGGER.info("Content history storage recovered")
+        self._save_failed = not saved
 
     @staticmethod
     def _fingerprint(item: ContentItem) -> str:
@@ -81,11 +149,13 @@ class ContentEventTracker:
                 or not isinstance(previous_source.get("items"), dict)
             ):
                 self._state[source] = {"scope": scope, "items": current}
-                await self._store.async_save(self._state)
+                await self._async_save()
                 return
 
             previous: dict[str, str] = previous_source["items"]
             if current == previous:
+                if self._save_failed:
+                    await self._async_save()
                 return
 
             context = {
@@ -128,4 +198,4 @@ class ContentEventTracker:
                 )
 
             self._state[source] = {"scope": scope, "items": current}
-            await self._store.async_save(self._state)
+            await self._async_save()
