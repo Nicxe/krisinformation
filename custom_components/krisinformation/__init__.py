@@ -16,7 +16,12 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import KrisinformationApiClient, integration_user_agent
+from .api import (
+    KrisinformationApiClient,
+    KrisinformationApiHttpError,
+    async_read_feed,
+    integration_user_agent,
+)
 from .card_health import async_card_health
 from .const import (
     ACTIVE_ONLY_DEFAULT,
@@ -562,7 +567,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         try:
             async with asyncio.timeout(DEFAULT_TIMEOUT_SECONDS):
                 async with self.session.get(
-                    url, params=params, headers=headers
+                    url, params=params, headers=headers, allow_redirects=False
                 ) as response:
                     self._entry_guard.ensure_current(self)
                     self.health.observe_headers(response.headers)
@@ -573,8 +578,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                         raise self.retry.defer(
                             response.status, response.headers.get("Retry-After")
                         )
-                    response.raise_for_status()
-                    data = await response.json()
+                    data = await async_read_feed(response, vma=True)
         except asyncio.TimeoutError:
             self._entry_guard.ensure_current(self)
             self.health.failure("timeout")
@@ -583,9 +587,9 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             ) from None
         except UpdateFailed:
             raise
-        except ClientResponseError as err:
+        except (ClientResponseError, KrisinformationApiHttpError) as err:
             self._entry_guard.ensure_current(self)
-            if 200 <= err.status < 300:
+            if isinstance(err, ClientResponseError) and 200 <= err.status < 300:
                 self.health.failure("invalid_response")
                 raise UpdateFailed("Invalid VMA response encoding") from None
             self.health.failure("http")
