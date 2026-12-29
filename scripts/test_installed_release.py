@@ -1,15 +1,20 @@
 """Exercise an extracted release in an isolated configuration directory."""
 
+import json
 import os
 from pathlib import Path
 import sys
 
 import pytest
 from homeassistant import bootstrap
+from homeassistant.components.lovelace import LovelaceData
+from homeassistant.components.lovelace.const import LOVELACE_DATA, MODE_STORAGE
+from homeassistant.components.lovelace.dashboard import LovelaceStorage
+from homeassistant.components.lovelace.resources import ResourceStorageCollection
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, flush_store
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 DOMAIN = "krisinformation"
@@ -59,6 +64,29 @@ async def test_installed_release(
     for reason in ("new", "updated", "removed"):
         hass.bus.async_listen(f"{DOMAIN}_{reason}_news", events.append)
 
+    dashboard = LovelaceStorage(hass, None)
+    resources = ResourceStorageCollection(hass, dashboard)
+    hass.data[LOVELACE_DATA] = LovelaceData(
+        resource_mode=MODE_STORAGE,
+        dashboards={},
+        resources=resources,
+        yaml_dashboards={},
+    )
+    saved_card = {
+        "type": "custom:krisinformation-alert-card",
+        "entity": CUSTOM_ID,
+        "show_areas": False,
+        "max_items": 2,
+        "tap_action": {"action": "more-info"},
+    }
+    config = {"views": [{"title": "Mina larm", "cards": [saved_card]}]}
+    if PHASE in ("upgrade", "rollback"):
+        assert await dashboard.async_load(False) == config
+        await resources.async_get_info()
+        (old_module,) = resources.async_items()
+        assert "?v=2.6.0-" in old_module["url"]
+        old_id = old_module["id"]
+
     manager = hass.config_entries
     entities = er.async_get(hass)
     devices = dr.async_get(hass)
@@ -96,6 +124,7 @@ async def test_installed_release(
             original_id, new_entity_id=CUSTOM_ID, name="Mina varningar"
         )
         devices.async_update_device(renamed.device_id, name_by_user="Min radio")
+        await dashboard.async_save(config)
         await hass.async_block_till_done()
     if PHASE in ("clean", "previous"):
         saved = _identities(hass, entry.entry_id)
@@ -117,4 +146,17 @@ async def test_installed_release(
         if PHASE != "clean" and suffix == "vma_count":
             assert (entity_id, name) == (CUSTOM_ID, "Mina varningar")
             assert devices.async_get(device_id).name_by_user == "Min radio"
+    (module,) = resources.async_items()
+    manifest = installed.with_name("manifest.json")
+    version = json.loads(await hass.async_add_executor_job(manifest.read_bytes))[
+        "version"
+    ]
+    assert module["type"] == "module"
+    assert module["url"].startswith(
+        f"/local/krisinformation-alert-card.js?v={version}-"
+    )
+    if PHASE in ("upgrade", "rollback"):
+        assert module["id"] == old_id
+        assert await LovelaceStorage(hass, None).async_load(False) == config
+    await flush_store(resources.store)
     assert await manager.async_unload(entry.entry_id)

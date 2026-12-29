@@ -29,9 +29,11 @@ run_phase() (
   if [[ "$phase" == upgrade || "$phase" == rollback ]]; then
     cp -R "$work/backup/.storage" "$work/backup/www" .
   fi
+  mkdir -p www
   "$python_bin" -m zipfile -e "$archive" custom_components/krisinformation
   echo "Testing installed release ($phase)"
-  "$python_bin" -m pytest -p no:respx -q -o asyncio_mode=auto test_installed_release.py
+  "$python_bin" -m pytest -p no:respx -q -o asyncio_mode=auto \
+    -o asyncio_default_fixture_loop_scope=function test_installed_release.py
   cmp www/krisinformation-alert-card.js custom_components/krisinformation/www/krisinformation-alert-card.js
 )
 
