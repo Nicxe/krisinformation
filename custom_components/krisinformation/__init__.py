@@ -148,7 +148,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     if coordinator.environment == API_ENV_PRODUCTION:
         ir.async_delete_issue(hass, DOMAIN, f"test_event_migration_{entry.entry_id}")
     api_client = KrisinformationApiClient(session)
-    event_tracker = ContentEventTracker(hass, entry.entry_id)
+    event_tracker = ContentEventTracker(hass, entry.entry_id, EntryGuard(entry))
+    entry.async_on_unload(event_tracker.async_close)
     news_coordinator = KrisinformationNewsCoordinator(
         hass, api_client, entry, event_tracker
     )
@@ -240,8 +241,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Release per-source pauses after permanent removal."""
+    """Release per-source pauses and history after permanent removal."""
     remove_retries(hass, entry.entry_id)
+    await ContentEventTracker(hass, entry.entry_id).async_remove()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):

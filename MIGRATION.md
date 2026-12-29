@@ -1,5 +1,11 @@
 # Migration Guide
 
+## News and notice history
+
+The first successful comparison of each existing feed upgrades its saved revisions. New and missing identifiers still trigger their usual events when the filters match. Existing identifiers establish a new baseline silently. A text edit made during this one upgrade window may therefore appear in the sensor without an update event. Subsequent comparisons detect content changes and ignore timestamp, layout and ordering changes. Event names and payload keys are preserved.
+
+Back up the configuration and entry history together before upgrading. If reverting to an older version, restore both from the same backup to keep the previous comparison format and avoid repeat notifications.
+
 ## Separate VMA test events
 
 Existing production triggers keep their names. If a test automation listens to VMA events on the SR test feed, update its event type before using it again.
