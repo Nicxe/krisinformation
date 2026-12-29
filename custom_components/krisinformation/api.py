@@ -102,6 +102,10 @@ class KrisinformationApiClient:
                 f"Request timed out after {DEFAULT_TIMEOUT_SECONDS} seconds"
             ) from None
         except ClientResponseError as err:
+            if 200 <= err.status < 300:
+                raise KrisinformationApiResponseError(
+                    "Invalid response encoding"
+                ) from None
             raise KrisinformationApiHttpError(err.status) from None
         except ClientError:
             raise KrisinformationApiConnectionError("Connection failed") from None

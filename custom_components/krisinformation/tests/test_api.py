@@ -172,7 +172,7 @@ async def test_invalid_payload_raises_response_error(
         await client.async_get_news(language="sv-SE")
 
 
-@pytest.mark.parametrize("failure", ["network", "http", "timeout"])
+@pytest.mark.parametrize("failure", ["network", "http", "timeout", "encoding"])
 async def test_api_exceptions_hide_provider_details(
     hass: HomeAssistant,
     aioclient_mock: AiohttpClientMocker,
@@ -187,6 +187,9 @@ async def test_api_exceptions_hide_provider_details(
             MagicMock(real_url=url), (), status=403, message=private
         ),
         "timeout": TimeoutError(private),
+        "encoding": ClientResponseError(
+            MagicMock(real_url=url), (), status=200, message=private
+        ),
     }
     aioclient_mock.get(KRISINFORMATION_NEWS_URL, exc=errors[failure])
     client = KrisinformationApiClient(async_get_clientsession(hass))
@@ -197,6 +200,8 @@ async def test_api_exceptions_hide_provider_details(
     assert url not in trace
     if failure == "http":
         assert "403" in str(caught.value)
+    if failure == "encoding":
+        assert "Invalid response encoding" in str(caught.value)
 
 
 @pytest.mark.parametrize(
