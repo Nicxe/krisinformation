@@ -211,19 +211,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         entry, ["sensor", "binary_sensor"]
     )
 
+    runtime = entry.runtime_data
     reload_scheduled = False
 
     async def _options_update_listener(hass: HomeAssistant, updated_entry: ConfigEntry):
         nonlocal reload_scheduled
-        if reload_scheduled or (
+        if reload_scheduled:
+            return
+        reload_scheduled = True
+        # HA starts listener tasks eagerly. Coalesce edits in this loop turn
+        # before creating the next coordinator from the final saved options.
+        await asyncio.sleep(0)
+        if getattr(updated_entry, "runtime_data", None) is not runtime:
+            return
+        if (
             updated_entry.data == coordinator.config
             and updated_entry.options == coordinator.options
         ):
+            reload_scheduled = False
             return
-        reload_scheduled = True
         hass.config_entries.async_schedule_reload(updated_entry.entry_id)
 
     entry.async_on_unload(entry.add_update_listener(_options_update_listener))
+    # A user can submit a second change while the initial requests are waiting.
+    if entry.data != coordinator.config or entry.options != coordinator.options:
+        await _options_update_listener(hass, entry)
     return True
 
 

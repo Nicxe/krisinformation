@@ -108,3 +108,29 @@ async def test_adjacent_changes_only_schedule_one_reload(
         reload.assert_awaited_once_with(entry.entry_id)
     assert aioclient_mock.call_count == 2
     assert entry.runtime_data.vma_coordinator.options["severity_min"] == "Severe"
+
+
+async def test_adjacent_edits_back_to_original_do_not_reload(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    entry = mock_config_entry
+    entry.add_to_hass(hass)
+    aioclient_mock.get(PRODUCTION_BASE_URL, json=snapshot())
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    original = entry.runtime_data
+    for level in ("Severe", "Minor"):
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, "severity_min": level}
+        )
+    await hass.async_block_till_done()
+    assert entry.runtime_data is original
+    assert aioclient_mock.call_count == 1
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "severity_min": "Severe"}
+    )
+    await hass.async_block_till_done()
+    assert entry.runtime_data is not original
+    assert aioclient_mock.call_count == 2
