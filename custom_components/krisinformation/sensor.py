@@ -58,7 +58,7 @@ async def async_setup_entry(
 
 
 class _BaseKrisinformationEntity(CoordinatorEntity, SensorEntity):
-    _unrecorded_attributes = frozenset({"alerts"})
+    _unrecorded_attributes = frozenset({"alerts", "messages"})
 
     def __init__(self, entry_id: str, coordinator) -> None:
         super().__init__(coordinator)
@@ -104,7 +104,7 @@ class KrisinformationCountSensor(_BaseKrisinformationEntity):
         data = self.coordinator.data or {}
         alerts: List[Dict[str, Any]] = data.get("alerts") or []
         # Expose full CAP list for dashboards/automation templates
-        return {"alerts": alerts}
+        return {"alerts": alerts, "messages": data.get("messages") or []}
 
     # Note: The former list sensor has been merged into this count sensor.
 

@@ -55,7 +55,7 @@ The location selection has source-specific precision:
 - **Include national content** controls items tagged for all of Sweden.
 - **Include content without a geographic tag** controls items where Krisinformation supplies no area. This is enabled by default because geographic tagging is not complete for every item.
 
-The integration options also control whether news and notices are enabled, the number of news-history days, the maximum displayed items per source, language, VMA severity, Update/Cancel visibility, and the SR production/test environment. Polling intervals are managed by the integration and are not user configurable.
+The integration options also control whether news and notices are enabled, the number of news-history days, the maximum displayed items per source, language, VMA severity, the separate list of VMA updates and cancellations, and the SR production/test environment. Polling intervals are managed by the integration and are not user configurable.
 
 Krisinformation also republishes SMHI weather warnings as notices. **Include SMHI weather warnings in notices** is enabled by default so the integration remains complete when used on its own. Turn it off during setup or later under **Settings > Devices & services > Krisinformation > Configure** when the dedicated SMHI Alerts integration supplies your weather warnings. The filter is applied before sensor state and lifecycle events are created, so disabling it removes duplicates from dashboards, templates, and automations rather than only hiding them in the bundled card.
 
@@ -69,10 +69,12 @@ Entity IDs depend on your configured name and location. Use the state in automat
 
 | Entity | State | Attributes |
 | --- | --- | --- |
-| VMA count | Number of active VMA messages matching your settings | `alerts` contains those messages |
+| VMA count | Number of active VMA incidents matching your settings | `alerts` contains the current revision of each incident |
 | Active VMA | `off` (Safe) for zero matches, `on` (Unsafe) for one or more | Same `alerts` list |
 | News and notices | One count per enabled source, limited by your filters and maximum items | `items` contains the list, `latest` the newest item or `null` |
 | Any of these | `unavailable` means Home Assistant cannot confirm the current state | Treat any previous messages as potentially out of date |
+
+Both VMA entities count an updated warning while it remains active. Cancellations and control messages never count. When the option to show updates and cancellations is enabled, `messages` contains the selected updates and cancellations in the current response. Otherwise it is an empty list. Use `incident_id` to distinguish incidents and `identifier` for the individual CAP message. See the [migration guide](MIGRATION.md#vma-incident-counting) for older templates.
 
 A malformed VMA response or a source timestamp older than the last successful one makes both VMA entities unavailable. The integration keeps the previous snapshot for comparison. An unchanged source timestamp and a valid empty list are both allowed. Check for `unavailable` before using a zero count in an automation.
 
@@ -186,7 +188,7 @@ actions:
            | default('Check Krisinformation.se for details.', true) }}
 ```
 
-VMA events cover your selected area even when the sensor hides messages below the minimum severity or hides updates and cancellations. To limit notifications by severity, add a condition on `trigger.event.data.info.severity`.
+VMA events cover the selected area regardless of minimum sensor severity and the optional `messages` list. Only an explicit SR cancellation triggers `krisinformation_canceled_alert`. An incident can also expire or disappear from the feed without an official cancellation. To limit notifications by severity, add a condition on `trigger.event.data.info.severity`.
 
 ### Mobile notification for a news article
 

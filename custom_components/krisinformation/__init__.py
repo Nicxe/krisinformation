@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from aiohttp import ClientError, ClientResponseError
@@ -72,7 +72,7 @@ from .helpers import (
     vma_device_identifier,
 )
 from .runtime_data import KrisinformationRuntimeData
-from .vma import InvalidFeed, validate_feed
+from .vma import InvalidFeed, resolve_incidents, validate_feed
 
 _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -320,7 +320,6 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
     def _get_filters(self) -> Dict[str, Any]:
         environment = self._get_effective_option(CONF_API_ENV, API_ENV_PRODUCTION)
         return {
-            "active_only": True,  # Always enforce active-only per design
             "include_update_cancel": self._get_effective_option(
                 CONF_INCLUDE_UPDATE_CANCEL, INCLUDE_UPDATE_CANCEL_DEFAULT
             ),
@@ -397,21 +396,10 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         if self.update_interval != self._default_update_interval:
             self.update_interval = self._default_update_interval
 
-        # Normalize and filter
-        language = self._get_language()
-        filters = self._get_filters()
-        normalized = self._normalize_data(data, language)
-        active_alerts = self._apply_filters(normalized, filters)
-
-        # Events use the complete unfiltered CAP snapshot so sensor preferences do not
-        # suppress lifecycle notifications.
-        event_alerts = [
-            alert for alert in normalized if alert.get("status") in filters["statuses"]
-        ]
-        self._emit_events(event_alerts)
+        normalized = self._normalize_data(data, self._get_language())
+        result = self._process_snapshot(normalized)
         self._source_timestamp = timestamp
-
-        return {"alerts": active_alerts}
+        return result
 
     def _normalize_data(
         self, raw: Dict[str, Any], language: str
@@ -479,130 +467,52 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             )
         return normalized
 
-    def _apply_filters(
-        self, alerts: List[Dict[str, Any]], filters: Dict[str, Any]
-    ) -> List[Dict[str, Any]]:
-        active_only: bool = filters.get("active_only", True)
-        include_update_cancel: bool = filters.get("include_update_cancel", False)
-        severity_min: str = filters.get("severity_min", SEVERITY_MIN_DEFAULT)
-        statuses: frozenset[str] = filters.get("statuses", VMA_PRODUCTION_STATUSES)
-        min_index = (
-            SEVERITY_ORDER.index(severity_min) if severity_min in SEVERITY_ORDER else 0
+    @staticmethod
+    def _meets_severity(message: dict, filters: dict) -> bool:
+        severity = message["info"]["severity"]
+        minimum = filters["severity_min"]
+        return (
+            severity not in SEVERITY_ORDER
+            or minimum not in SEVERITY_ORDER
+            or SEVERITY_ORDER.index(severity) >= SEVERITY_ORDER.index(minimum)
         )
 
-        def is_active(a: Dict[str, Any]) -> bool:
-            info = a.get("info") or {}
-            now = dt_util.utcnow()
-            try:
-                exp = (
-                    self._parse_iso(info.get("expires"))
-                    if info.get("expires")
-                    else None
-                )
-                eff = (
-                    self._parse_iso(info.get("effective"))
-                    if info.get("effective")
-                    else None
-                )
-                onset = (
-                    self._parse_iso(info.get("onset")) if info.get("onset") else None
-                )
-            except Exception:  # noqa: BLE001
-                exp = eff = onset = None
-            start = (
-                eff or onset or self._parse_iso(a.get("sent"))
-                if a.get("sent")
-                else None
-            )
-            if exp and now >= exp:
-                return False
-            if start and now < start:
-                return False
-            return True
-
-        result: List[Dict[str, Any]] = []
-        for a in alerts:
-            if a.get("status") not in statuses:
+    def _process_snapshot(self, messages: list[dict]) -> dict[str, list[dict]]:
+        """Use the same revisions for states and events, before display filters."""
+        filters = self._get_filters()
+        current = resolve_incidents(messages, filters["statuses"], dt_util.utcnow())
+        active = []
+        updates = []
+        for message in current.values():
+            if not self._meets_severity(message, filters):
                 continue
-            msg_type = a.get("msgType")
-            if not include_update_cancel and msg_type in {"Update", "Cancel"}:
-                continue
-            info = a.get("info") or {}
-            severity = info.get("severity")
-            if severity in SEVERITY_ORDER:
-                if SEVERITY_ORDER.index(severity) < min_index:
-                    continue
-            if active_only and not is_active(a):
-                continue
-            result.append(a)
-        return result
+            if message["msgType"] != "Cancel":
+                active.append(message)
+            if filters["include_update_cancel"] and message["msgType"] in {
+                "Update",
+                "Cancel",
+            }:
+                updates.append(message)
+        self._emit_events(current)
+        return {"alerts": active, "messages": updates}
 
-    def _parse_iso(self, value: Optional[str]) -> Optional[datetime]:
-        if not value:
-            return None
-        try:
-            # Ensure timezone-aware UTC
-            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt.astimezone(timezone.utc)
-        except Exception:  # noqa: BLE001
-            return None
-
-    @staticmethod
-    def _incident_key(alert: Dict[str, Any]) -> str | None:
-        """Return a stable lifecycle key for a CAP alert."""
-        if incidents := str(alert.get("incidents") or "").split():
-            return " ".join(sorted(incidents))
-
-        if references := str(alert.get("references") or "").split():
-            referenced_ids = []
-            for reference in references:
-                parts = reference.split(",")
-                referenced_ids.append(parts[1] if len(parts) > 1 else parts[0])
-            return " ".join(sorted(referenced_ids))
-
-        identifier = alert.get("identifier")
-        return str(identifier) if identifier else None
-
-    def _emit_events(self, current: List[Dict[str, Any]]) -> None:
-        """Emit VMA lifecycle events after the initial snapshot is established."""
-        current_state = {
-            incident_key: alert
-            for alert in current
-            if (incident_key := self._incident_key(alert))
-        }
-
+    def _emit_events(self, current: dict[str, dict]) -> None:
+        """Only explicit CAP cancellations can announce an official all-clear."""
+        previous_state = self._incident_state
+        self._incident_state = current
         if not self._events_initialized:
-            self._incident_state = current_state
             self._events_initialized = True
             return
-
-        previous_state = self._incident_state
-        for incident_key, alert in current_state.items():
-            previous = previous_state.get(incident_key)
+        names = {
+            "Alert": EVENT_NEW_ALERT,
+            "Update": EVENT_UPDATED_ALERT,
+            "Cancel": EVENT_CANCELED_ALERT,
+        }
+        for incident, message in current.items():
+            previous = previous_state.get(incident)
             if previous and (
-                previous.get("identifier") == alert.get("identifier")
-                and previous.get("msgType") == alert.get("msgType")
+                previous["identifier"] == message["identifier"]
+                and previous["msgType"] == message["msgType"]
             ):
                 continue
-
-            if alert.get("msgType") == "Alert":
-                self.hass.bus.async_fire(EVENT_NEW_ALERT, alert)
-            elif alert.get("msgType") == "Update":
-                self.hass.bus.async_fire(EVENT_UPDATED_ALERT, alert)
-            elif alert.get("msgType") == "Cancel":
-                self.hass.bus.async_fire(EVENT_CANCELED_ALERT, alert)
-
-        for incident_key in previous_state.keys() - current_state.keys():
-            previous = previous_state[incident_key]
-            if previous.get("msgType") == "Cancel":
-                continue
-            canceled = {
-                **previous,
-                "msgType": "Cancel",
-                "references": previous.get("identifier"),
-            }
-            self.hass.bus.async_fire(EVENT_CANCELED_ALERT, canceled)
-
-        self._incident_state = current_state
+            self.hass.bus.async_fire(names[message["msgType"]], message)

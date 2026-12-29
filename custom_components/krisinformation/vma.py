@@ -122,3 +122,60 @@ def validate_feed(payload: Any, previous: datetime | None) -> datetime:
     for alert in _objects(payload.get("alerts"), "alerts"):
         _validate_message(alert)
     return timestamp
+
+
+def _reference_ids(message: dict) -> set[str]:
+    """Read CAP sender,identifier,sent triples and legacy bare identifiers."""
+    result = set()
+    for reference in (message.get("references") or "").split():
+        fields = reference.split(",")
+        result.add(fields[1] if len(fields) == 3 else fields[0])
+    return result
+
+
+def resolve_incidents(
+    messages: list[dict], statuses: frozenset[str], now: datetime
+) -> dict[str, dict]:
+    """Select one effective revision per incident before checking expiry.
+
+    A single CAP revision can cover several incidents. A later message can
+    update just one of them. A reference never widens the stated incident list.
+    """
+    revisions: dict[str, list[dict]] = {}
+    for message in messages:
+        if (
+            message["status"] not in statuses
+            or message["scope"] != "Public"
+            or message["msgType"] not in {"Alert", "Update", "Cancel"}
+            or parse_time(message["sent"]) > now
+        ):
+            continue
+        info = message["info"]
+        start = info["effective"] or info["onset"]
+        if message["msgType"] != "Cancel" and start and parse_time(start) > now:
+            continue
+        for incident in sorted(set(message["incidents"].split())):
+            revisions.setdefault(incident, []).append(message)
+
+    selected = {}
+    for incident, candidates in sorted(revisions.items()):
+        referenced = {ref for item in candidates for ref in _reference_ids(item)}
+        # A tie in sent time must resolve identically in either feed order.
+        # Cancellation takes precedence, then the end of the reference chain.
+        latest = max(
+            candidates,
+            key=lambda msg: (
+                parse_time(msg["sent"]),
+                msg["msgType"] == "Cancel",
+                msg["identifier"] not in referenced,
+                msg["msgType"] == "Update",
+                msg["identifier"],
+            ),
+        )
+        if (
+            latest["msgType"] != "Cancel"
+            and parse_time(latest["info"]["expires"]) <= now
+        ):
+            continue
+        selected[incident] = {**latest, "incident_id": incident}
+    return selected
