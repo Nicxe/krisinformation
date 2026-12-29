@@ -2,6 +2,12 @@ const fields = { vma: 'entity', news: 'news_entity', notices: 'notices_entity' }
 
 export const sourceId = (config, source) => config?.[fields[source]];
 
+export function sensorEnvironment(state) {
+  if (!state || ['unavailable', 'unknown'].includes(state.state)) return undefined;
+  const value = state.attributes?.environment;
+  return ['production', 'test'].includes(value) ? value : undefined;
+}
+
 export function sourceStatus(state, source) {
   if (!state) return 'missing';
   if (state.state === 'unknown' || state.state === 'unavailable') return state.state;
@@ -16,19 +22,22 @@ export function sourceStatus(state, source) {
 export class HealthReader {
   #timer;
   #key;
-  #unsupported = false;
 
   reset() {
     clearTimeout(this.#timer);
     this.#key = null;
-    this.#unsupported = false;
   }
 
   update(card) {
-    if (!card.isConnected || !card.config || !card.hass?.callWS || this.#unsupported) return;
-    const ids = [...new Set(Object.values(fields).map((field) => card.config[field])
+    if (!card.isConnected || !card.config) return;
+    const ids = !card.hass?.callWS ? [] : [...new Set(Object.values(fields).map((field) => card.config[field])
       .filter((id) => id && card.hass.states?.[id] && card.hass.entities?.[id]?.platform === 'krisinformation'))];
-    const key = JSON.stringify([card.hass.user?.id, ids]);
+    // The registry can keep an entity id across reloads, edits and replacements.
+    // Do not include message contents or counts: normal state updates must not poll.
+    const key = JSON.stringify([card.hass?.user?.id, ids.map((id) => [
+      id, card.hass.entities[id].config_entry_id, card.hass.entities[id].device_id,
+      sensorEnvironment(card.hass.states[id]),
+    ])]);
     if (this.#key?.value === key) return;
     this.reset();
     card._health = {};
@@ -41,14 +50,16 @@ export class HealthReader {
         try {
           const result = await card.hass.callWS({ type: 'krisinformation/card_health', entity_ids: ids });
           if (this.#key !== token) return;
-          card._health = result || {};
+          card._health = Object.fromEntries(ids.flatMap((id) => {
+            const observation = result?.[id];
+            const current = sensorEnvironment(card.hass.states?.[id]);
+            if (!observation || (current && observation.environment !== current)) return [];
+            return [[id, observation]];
+          }));
         } catch (error) {
           if (this.#key !== token) return;
           card._health = {};
-          if (error?.code === 'unknown_command') {
-            this.#unsupported = true;
-            return;
-          }
+          if (error?.code === 'unknown_command') return;
         }
       }
       this.#timer = setTimeout(refresh, 60000);

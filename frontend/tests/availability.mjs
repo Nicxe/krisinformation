@@ -19,6 +19,61 @@ async function refresh(card, hass) {
   }, hass);
 }
 
+// Keep the entity ID and the mounted card unchanged, as on a config entry reload.
+async function setFeed(card, environment, user = 'first') {
+  const state = sampleHass().states[entity];
+  const alert = state.attributes.alerts[0];
+  alert.status = 'Actual'; // Both feeds can carry this CAP status.
+  if (environment === 'unavailable') {
+    state.state = 'unavailable';
+    state.attributes = {};
+  } else if (environment) {
+    state.attributes.environment = alert.environment = environment;
+  } else {
+    delete state.attributes.environment; // Older sensor with no environment metadata.
+  }
+  await card.evaluate(async (element, { entity, state, user }) => {
+    element.hass = {
+      ...element.hass,
+      states: { [entity]: state },
+      entities: { [entity]: { platform: 'krisinformation' } },
+      user: { id: user },
+      callWS: () => new Promise((resolve, reject) => {
+        window.pendingHealth.push({ resolve, reject });
+      }),
+    };
+    await element.updateComplete;
+    await element.updateComplete;
+  }, { entity, state, user });
+}
+
+async function pendingFeed(page, environment) {
+  const card = await mountCard(page, vmaOnly);
+  await page.evaluate(() => { window.pendingHealth = []; });
+  await setFeed(card, environment);
+  return card;
+}
+
+// Resolve the newest request first, leaving earlier replies under test control.
+async function reply(card, environment, year = 2026) {
+  await card.evaluate(async (element, { entity, environment, year }) => {
+    const request = window.pendingHealth.pop();
+    if (!request) throw new Error('Expected a pending health request');
+    if (!environment) request.reject({ code: 'unknown_command' });
+    else request.resolve({
+      [entity]: { environment, last_success_at: `${year}-08-21T11:24:00Z` },
+    });
+    await Promise.resolve();
+    await element.updateComplete;
+  }, { entity, environment, year });
+}
+
+async function assertEnvironment(card, feed, message = feed) {
+  const labels = { test: 'Test feed', production: 'Live feed', unknown: 'Unknown environment' };
+  assert.equal((await status(card).locator('.environment').textContent()).trim(), labels[feed]);
+  assert.equal((await card.locator('.message-kind strong').first().textContent()).trim(), labels[message]);
+}
+
 await withCardBrowser(async (page) => {
   const empty = sampleHass();
   empty.states[entity].state = '0';
@@ -165,6 +220,75 @@ await withCardBrowser(async (page) => {
         'unsupported HA versions must not retry on a timer');
     }
   }
+
+  for (const [before, after] of [['test', 'production'], ['production', 'test']]) {
+    for (const unavailable of [false, true]) {
+      const current = await pendingFeed(page, before);
+      await reply(current, before, 2025);
+      await assertEnvironment(current, before);
+      assert.match(await status(current).innerText(), /2025/);
+      if (unavailable) {
+        await setFeed(current, 'unavailable');
+        await assertStatus(current, 'vma', 'unavailable');
+        assert.equal(await current.locator('.alert').count(), 0);
+      }
+      await setFeed(current, after);
+      await assertEnvironment(current, after);
+      assert.equal(await current.locator('.checked').count(), 0, 'old check belongs to another feed');
+      await page.clock.fastForward(59000);
+      await assertEnvironment(current, after);
+      await reply(current, after);
+      assert.match(await status(current).innerText(), /2026/);
+    }
+
+    const conflicting = sampleHass();
+    const attrs = conflicting.states[entity].attributes;
+    attrs.environment = after;
+    Object.assign(attrs.alerts[0], { environment: before, status: 'Actual' });
+    await assertEnvironment(await mountCard(page, vmaOnly, conflicting), after, 'unknown');
+  }
+
+  for (const late of ['test', null]) {
+    const current = await pendingFeed(page, 'test');
+    await setFeed(current, 'production');
+    await reply(current, 'production');
+    assert.match(await status(current).innerText(), /2026/);
+    await reply(current, late, 2025);
+    await assertEnvironment(current, 'production');
+    assert.match(await status(current).innerText(), /2026/, 'late success or failure cannot replace current health');
+    await page.clock.fastForward(61000);
+    await reply(current, 'production', 2027);
+    assert.match(await status(current).innerText(), /2027/, 'old errors cannot disable future checks');
+  }
+
+  const older = await pendingFeed(page);
+  await assertEnvironment(older, 'unknown');
+  await reply(older, 'test', 2025);
+  await assertEnvironment(older, 'test');
+  assert.match(await status(older).innerText(), /2025/);
+  await setFeed(older, undefined, 'second');
+  await assertEnvironment(older, 'unknown');
+  assert.equal(await older.locator('.checked').count(), 0, 'do not reuse a previous user’s snapshot');
+  await reply(older, 'production');
+  await assertEnvironment(older, 'production');
+  assert.match(await status(older).innerText(), /2026/);
+
+  await older.evaluate(async (card, id) => {
+    const entities = { [id]: { platform: 'krisinformation', config_entry_id: 'replacement' } };
+    card.hass = { ...card.hass, entities };
+    await card.updateComplete;
+  }, entity);
+  await assertEnvironment(older, 'unknown');
+  assert.equal(await older.locator('.checked').count(), 0);
+  await reply(older, 'test');
+  await assertEnvironment(older, 'test');
+  await page.evaluate(() => Object.defineProperty(document, 'hidden', { configurable: true, value: true }));
+  await page.clock.fastForward(61000);
+  assert.equal(await page.evaluate(() => window.pendingHealth.length), 0);
+  await page.evaluate(() => { delete document.hidden; });
+  await page.clock.fastForward(61000);
+  await reply(older, 'test', 2027);
+  assert.match(await status(older).innerText(), /2027/);
 
   await page.setViewportSize({ width: 320, height: 720 });
   const phone = sampleHass();
