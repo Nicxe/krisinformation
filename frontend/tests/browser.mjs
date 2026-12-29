@@ -56,6 +56,91 @@ await withCardBrowser(async (page, importBundle) => {
   const preview = await mountCard(page, edited.updated);
   assert.equal(await preview.locator('ha-card').getAttribute('header'), 'Revised title');
   assert.equal(await preview.locator('.headline').count(), 3);
+
+  // Sections can put a very narrow card on a wide dashboard. Resize the same
+  // card without updating hass so the layout must respond to its own width.
+  for (const language of ['sv', 'en']) {
+    const hass = sampleHass();
+    hass.language = language;
+    const info = hass.states[combinedConfig.entity].attributes.alerts[0].info;
+    info.area[0].areaDesc = 'Övningskommun'.repeat(7);
+    info.headline = 'Övningsmeddelande ' + info.area[0].areaDesc;
+    info.instruction = 'Follow the blue markers.';
+    info.web = 'https://example.org/' + 'exercise'.repeat(10);
+    const labels = language === 'sv' ? ['VMA', 'Nyheter', 'Notiser'] : ['VMA', 'News', 'Notices'];
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme });
+      for (const compact of [false, true]) {
+        const card = await mountCard(page, {
+          ...combinedConfig,
+          group_by: compact ? 'area' : 'source',
+          show_icon: !compact,
+          collapse_details: compact,
+          ...(compact ? { meta_order: ['divider', 'text'] } : {}),
+        }, hass);
+        assert.deepEqual((await card.locator('.source-badge').allTextContents()).sort(), [...labels].sort());
+        assert.equal(await card.locator('.icon-col .icon').count(), compact ? 0 : 3);
+        assert.equal(await card.locator('.source-link').count(), compact ? 0 : 1);
+        const feed = language === 'sv' ? 'Testflöde' : 'Test feed';
+        assert.equal(await card.locator('.environment').textContent(), feed);
+        assert.match(await card.locator('.message-kind').innerText(), language === 'sv' ? /Övning/ : /Exercise/);
+
+        for (const viewport of [1280, 360]) {
+          await page.setViewportSize({ width: viewport, height: 800 });
+          const issues = await card.evaluate((element) => {
+            const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+            element.style.cssText = `
+              font: 16px Arial, sans-serif;
+              --card-background-color: ${dark ? '#202124' : '#fff'};
+              --primary-text-color: ${dark ? '#fff' : '#202124'};
+              --secondary-text-color: ${dark ? '#ddd' : '#444'};
+              --primary-color: ${dark ? '#90caf9' : '#005799'};
+              --divider-color: ${dark ? '#555' : '#ccc'};
+              color: var(--primary-text-color);
+              background: var(--card-background-color);
+            `;
+            const root = element.shadowRoot;
+            const problems = [];
+            for (const width of [200, 240, 320, 480, 800]) {
+              if (width > window.innerWidth) continue;
+              element.style.width = width + 'px';
+              const cardBox = element.getBoundingClientRect();
+              if (element.scrollWidth > width + 1 || document.documentElement.scrollWidth > window.innerWidth) {
+                problems.push([width, 'horizontal overflow']);
+              }
+              for (const node of root.querySelectorAll(
+                '.alert, .meta, .title, .headline, .source-badge, .message-kind, .details-toggle, ' +
+                '.source-filter, .source-chip, .source-status, .advice, .source-link'
+              )) {
+                const box = node.getBoundingClientRect();
+                if (box.left < cardBox.left - 1 || box.right > cardBox.right + 1 ||
+                    !box.width || !box.height || node.scrollWidth > node.clientWidth + 1) {
+                  problems.push([width, node.className, 'clipped or outside card']);
+                }
+              }
+              for (const row of root.querySelectorAll('.alert')) {
+                const headline = row.querySelector('.headline');
+                const title = row.querySelector('.title');
+                if (headline.clientWidth < 100 ||
+                    (width <= 480 && headline.clientWidth < title.clientWidth - 1)) {
+                  problems.push([width, 'headline squeezed', headline.clientWidth]);
+                }
+                const action = row.querySelector('.row-action').getBoundingClientRect();
+                if (action.bottom > row.querySelector('.content').getBoundingClientRect().top) {
+                  problems.push([width, 'button overlaps selectable text']);
+                }
+                if (getComputedStyle(row.querySelector('.source-badge')).color !== getComputedStyle(row).color) {
+                  problems.push([width, 'badge does not use theme text color']);
+                }
+              }
+            }
+            return problems;
+          });
+          assert.deepEqual(issues, [], JSON.stringify({ language, colorScheme, compact, viewport }));
+        }
+      }
+    }
+  }
 });
 
 console.log('Offline Chromium card and editor checks passed');

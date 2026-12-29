@@ -12,9 +12,13 @@ export const styles = css`
     /* Consistent separation between consecutive information items */
     --kris-alert-item-gap: 8px;
     display: block;
+    min-inline-size: 0;
   }
 
   ha-card {
+    display: block;
+    container: kris-card / inline-size;
+    overflow-wrap: anywhere;
     /* Keep the container tight so stacking multiple transparent cards doesn't show "gaps" */
     padding: 0;
     background: transparent;
@@ -72,12 +76,10 @@ export const styles = css`
   }
   .source-filter {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
-    overflow-x: auto;
     padding: 0 0 10px;
-    scrollbar-width: none;
   }
-  .source-filter::-webkit-scrollbar { display: none; }
   .source-chip {
     appearance: none;
     border: 1px solid var(--divider-color);
@@ -94,7 +96,8 @@ export const styles = css`
     font-size: 0.82rem;
     font-weight: 600;
     letter-spacing: 0.015em;
-    white-space: nowrap;
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
     transition: border-color 140ms ease, background 140ms ease, color 140ms ease, transform 140ms ease;
   }
   .source-chip:hover { transform: translateY(-1px); }
@@ -125,6 +128,8 @@ export const styles = css`
     border: 1px solid var(--divider-color);
     background: var(--card-background-color);
     position: relative;
+    cursor: pointer;
+    touch-action: manipulation;
   }
   /* Compact (single-line) layout: vertically center the whole row */
   .alert.compact {
@@ -180,6 +185,8 @@ export const styles = css`
     min-width: 0;
     overflow-wrap: anywhere;
     align-self: stretch;
+    -webkit-user-select: text;
+    user-select: text;
   }
   .content:only-of-type { grid-column: 1 / -1; }
   /* In compact layout, don't stretch the content; let the grid center it precisely */
@@ -188,6 +195,7 @@ export const styles = css`
   }
   .title {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     align-items: center;
     min-width: 0;
@@ -196,14 +204,14 @@ export const styles = css`
     font-weight: 600;
     white-space: normal;
     overflow-wrap: anywhere;
-    flex: 1 1 auto;
+    flex: 1 1 11rem;
     min-width: 0;
   }
   .source-badge {
     flex: 0 0 auto;
     border: 1px solid color-mix(in srgb, var(--kris-accent) 42%, var(--divider-color));
     border-radius: 999px;
-    color: color-mix(in srgb, var(--kris-accent) 78%, var(--primary-text-color));
+    color: var(--primary-text-color);
     font-size: 0.68rem;
     font-weight: 700;
     letter-spacing: 0.07em;
@@ -223,24 +231,23 @@ export const styles = css`
     flex-wrap: wrap;
     gap: 8px 12px;
   }
+  /* The whole row handles pointer gestures. Keep the keyboard button in the
+     top padding so the browser can still select the headline, advice and text. */
   .row-action {
     position: absolute;
-    inset: 0;
-    z-index: 1;
+    inset: 0 0 auto;
+    width: 100%;
+    height: 10px;
+    padding: 0;
     cursor: pointer;
-    border-radius: inherit;
     border: 0;
     background: transparent;
-    touch-action: manipulation;
   }
-  .details-toggle, .source-link {
-    position: relative;
-    z-index: 2;
-  }
-  .row-action:focus-visible, .details-toggle:focus-visible, .source-link:focus-visible {
+  .alert:has(> .row-action:focus-visible), .details-toggle:focus-visible, .source-link:focus-visible {
     outline: 2px solid var(--primary-color, currentColor);
     outline-offset: 2px;
   }
+  .alert:has(> .row-action:focus-visible) > .row-action { outline: none; }
   .details-toggle {
     background: transparent;
     border: none;
@@ -261,7 +268,8 @@ export const styles = css`
     display: flex;
     justify-content: flex-end;
     align-items: center;
-    margin-left: auto;
+    max-inline-size: 100%;
+    margin-inline-start: auto;
   }
   .toggle-col.compact {
     align-items: center;
@@ -270,7 +278,7 @@ export const styles = css`
   .details-toggle.compact {
     margin: 0;
     font-size: 0.9em;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .item-limit { font-size: .9em; font-variant-numeric: tabular-nums; }
   .item-limit, .empty {
@@ -278,14 +286,16 @@ export const styles = css`
     padding: 8px var(--kris-alert-outer-padding, 0px);
   }
 
-  @media (max-width: 480px) {
-    .title { flex-wrap: wrap; align-items: baseline; }
+  @container kris-card (max-width: 480px) {
+    .title { align-items: baseline; }
     .headline { flex-basis: 100%; }
     .checked { margin-inline-start: 0; width: 100%; }
-    .source-filter { flex-wrap: wrap; }
     .alert { gap: 9px; padding: 11px 10px; }
     .icon { width: 28px; height: 28px; }
-    .source-filter { margin-inline: -2px; padding-inline: 2px; }
-    .source-chip { min-height: 30px; padding: 4px 9px; }
+    .source-chip { padding: 4px 9px; }
+  }
+  @container kris-card (max-width: 260px) {
+    .alert { gap: 6px; }
+    .icon { width: 24px; height: 24px; margin-inline-start: 0; }
   }
 `;

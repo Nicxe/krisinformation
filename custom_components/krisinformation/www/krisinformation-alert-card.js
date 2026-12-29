@@ -847,6 +847,10 @@ async function performAction(card, action, entityId, label) {
 	await run();
 }
 // src/gestures.js
+function selectingText(node) {
+	const selection = node.getRootNode().getSelection?.() ?? window.getSelection();
+	return selection && !selection.isCollapsed && (node.contains(selection.anchorNode) || node.contains(selection.focusNode));
+}
 var RowGestures = class {
 	#active = /* @__PURE__ */ new Map();
 	#pending = /* @__PURE__ */ new Map();
@@ -875,7 +879,9 @@ var RowGestures = class {
 	}
 	move(event) {
 		const press = this.#active.get(event.pointerId);
-		if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) this.cancel(event);
+		if (!press) return;
+		const distance = Math.hypot(event.clientX - press.x, event.clientY - press.y);
+		if (distance > 10 || distance > 1 && selectingText(press.node)) this.cancel(event);
 	}
 	finish(event, key, fire) {
 		this.move(event);
@@ -883,8 +889,10 @@ var RowGestures = class {
 		this.cancel(event);
 		const node = event.currentTarget;
 		if (event.button !== 0 || !press || press.node !== node || press.key !== key) return;
-		if (performance.now() - press.time >= 500) fire("hold");
-		else if (press.double) fire("double_tap");
+		if (performance.now() - press.time >= 500) {
+			if (selectingText(node)) return;
+			fire("hold");
+		} else if (press.double) fire("double_tap");
 		else {
 			const deadline = performance.now() + 250;
 			const tap = () => {
@@ -915,6 +923,21 @@ var fields = {
 	notices: "notices_entity"
 };
 var sourceId = (config, source) => config?.[fields[source]];
+function wrongSensor(hass, config, source) {
+	const id = sourceId(config, source);
+	if (!id) return false;
+	const entry = hass?.entities?.[id];
+	if (entry?.platform === "krisinformation") {
+		if (["news", "notices"].includes(entry.translation_key)) return source !== entry.translation_key;
+		const data = hass?.states?.[id]?.attributes;
+		if (Array.isArray(data?.alerts) && !Array.isArray(data?.items)) return source !== "vma";
+		if (source === "vma" && Array.isArray(data?.items) && !Array.isArray(data?.alerts)) return true;
+	}
+	return source === "notices" && id === config.news_entity;
+}
+function wrongFields(hass, config) {
+	return Object.keys(fields).filter((source) => wrongSensor(hass, config, source)).map((source) => fields[source]);
+}
 function sensorEnvironment(state) {
 	if (!state || ["unavailable", "unknown"].includes(state.state)) return void 0;
 	const value = state.attributes?.environment;
@@ -1035,9 +1058,13 @@ var styles = i$3`
     /* Consistent separation between consecutive information items */
     --kris-alert-item-gap: 8px;
     display: block;
+    min-inline-size: 0;
   }
 
   ha-card {
+    display: block;
+    container: kris-card / inline-size;
+    overflow-wrap: anywhere;
     /* Keep the container tight so stacking multiple transparent cards doesn't show "gaps" */
     padding: 0;
     background: transparent;
@@ -1095,12 +1122,10 @@ var styles = i$3`
   }
   .source-filter {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
-    overflow-x: auto;
     padding: 0 0 10px;
-    scrollbar-width: none;
   }
-  .source-filter::-webkit-scrollbar { display: none; }
   .source-chip {
     appearance: none;
     border: 1px solid var(--divider-color);
@@ -1117,7 +1142,8 @@ var styles = i$3`
     font-size: 0.82rem;
     font-weight: 600;
     letter-spacing: 0.015em;
-    white-space: nowrap;
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
     transition: border-color 140ms ease, background 140ms ease, color 140ms ease, transform 140ms ease;
   }
   .source-chip:hover { transform: translateY(-1px); }
@@ -1148,6 +1174,8 @@ var styles = i$3`
     border: 1px solid var(--divider-color);
     background: var(--card-background-color);
     position: relative;
+    cursor: pointer;
+    touch-action: manipulation;
   }
   /* Compact (single-line) layout: vertically center the whole row */
   .alert.compact {
@@ -1203,6 +1231,8 @@ var styles = i$3`
     min-width: 0;
     overflow-wrap: anywhere;
     align-self: stretch;
+    -webkit-user-select: text;
+    user-select: text;
   }
   .content:only-of-type { grid-column: 1 / -1; }
   /* In compact layout, don't stretch the content; let the grid center it precisely */
@@ -1211,6 +1241,7 @@ var styles = i$3`
   }
   .title {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     align-items: center;
     min-width: 0;
@@ -1219,14 +1250,14 @@ var styles = i$3`
     font-weight: 600;
     white-space: normal;
     overflow-wrap: anywhere;
-    flex: 1 1 auto;
+    flex: 1 1 11rem;
     min-width: 0;
   }
   .source-badge {
     flex: 0 0 auto;
     border: 1px solid color-mix(in srgb, var(--kris-accent) 42%, var(--divider-color));
     border-radius: 999px;
-    color: color-mix(in srgb, var(--kris-accent) 78%, var(--primary-text-color));
+    color: var(--primary-text-color);
     font-size: 0.68rem;
     font-weight: 700;
     letter-spacing: 0.07em;
@@ -1246,24 +1277,23 @@ var styles = i$3`
     flex-wrap: wrap;
     gap: 8px 12px;
   }
+  /* The whole row handles pointer gestures. Keep the keyboard button in the
+     top padding so the browser can still select the headline, advice and text. */
   .row-action {
     position: absolute;
-    inset: 0;
-    z-index: 1;
+    inset: 0 0 auto;
+    width: 100%;
+    height: 10px;
+    padding: 0;
     cursor: pointer;
-    border-radius: inherit;
     border: 0;
     background: transparent;
-    touch-action: manipulation;
   }
-  .details-toggle, .source-link {
-    position: relative;
-    z-index: 2;
-  }
-  .row-action:focus-visible, .details-toggle:focus-visible, .source-link:focus-visible {
+  .alert:has(> .row-action:focus-visible), .details-toggle:focus-visible, .source-link:focus-visible {
     outline: 2px solid var(--primary-color, currentColor);
     outline-offset: 2px;
   }
+  .alert:has(> .row-action:focus-visible) > .row-action { outline: none; }
   .details-toggle {
     background: transparent;
     border: none;
@@ -1284,7 +1314,8 @@ var styles = i$3`
     display: flex;
     justify-content: flex-end;
     align-items: center;
-    margin-left: auto;
+    max-inline-size: 100%;
+    margin-inline-start: auto;
   }
   .toggle-col.compact {
     align-items: center;
@@ -1293,7 +1324,7 @@ var styles = i$3`
   .details-toggle.compact {
     margin: 0;
     font-size: 0.9em;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .item-limit { font-size: .9em; font-variant-numeric: tabular-nums; }
   .item-limit, .empty {
@@ -1301,18 +1332,21 @@ var styles = i$3`
     padding: 8px var(--kris-alert-outer-padding, 0px);
   }
 
-  @media (max-width: 480px) {
-    .title { flex-wrap: wrap; align-items: baseline; }
+  @container kris-card (max-width: 480px) {
+    .title { align-items: baseline; }
     .headline { flex-basis: 100%; }
     .checked { margin-inline-start: 0; width: 100%; }
-    .source-filter { flex-wrap: wrap; }
     .alert { gap: 9px; padding: 11px 10px; }
     .icon { width: 28px; height: 28px; }
-    .source-filter { margin-inline: -2px; padding-inline: 2px; }
-    .source-chip { min-height: 30px; padding: 4px 9px; }
+    .source-chip { padding: 4px 9px; }
+  }
+  @container kris-card (max-width: 260px) {
+    .alert { gap: 6px; }
+    .icon { width: 24px; height: 24px; margin-inline-start: 0; }
   }
 `;
 // src/card.js
+var separateControl = (event) => event.target.closest("a, button:not(.row-action)");
 var KrisinformationAlertCard = class extends i {
 	static properties = {
 		hass: {},
@@ -1375,6 +1409,7 @@ var KrisinformationAlertCard = class extends i {
 		};
 	}
 	_status(source) {
+		if (wrongSensor(this.hass, this.config, source)) return "wrong_sensor";
 		return sourceStatus(this.hass?.states?.[sourceId(this.config, source)], source);
 	}
 	_alerts() {
@@ -1514,8 +1549,8 @@ var KrisinformationAlertCard = class extends i {
 	_sourceStatus(source) {
 		const status = this._status(source);
 		const t = (key) => this._t(key);
-		const success = this._health?.[sourceId(this.config, source)]?.last_success_at;
-		const env = source === "vma" ? this._environment(source) : null;
+		const success = status === "wrong_sensor" ? null : this._health?.[sourceId(this.config, source)]?.last_success_at;
+		const env = source === "vma" && status !== "wrong_sensor" ? this._environment(source) : null;
 		return b`
       <div class="source-status" data-source=${source} data-status=${status}>
         <strong>${t(source)}</strong>
@@ -1644,16 +1679,21 @@ var KrisinformationAlertCard = class extends i {
 		return b`
       <div
         class="alert ${sevClass} source-${sourceType} ${sevBgClass} ${isCompact ? "compact" : ""}"
+        data-row=${key}
+        @pointerdown=${(e) => {
+			if (!separateControl(e)) this._gestures.start(e, key);
+		}}
+        @pointermove=${(e) => this._gestures.move(e)}
+        @pointercancel=${(e) => this._gestures.cancel(e)}
+        @pointerleave=${(e) => this._gestures.cancel(e)}
+        @lostpointercapture=${(e) => this._gestures.cancel(e)}
+        @pointerup=${(e) => {
+			if (separateControl(e)) this._gestures.cancel(e);
+			else this._gestures.finish(e, key, (kind) => this._activate(kind, item));
+		}}
       >
         <button type="button" class="row-action"
           aria-label=${headline || description || t(sourceType)}
-          data-row=${key}
-          @pointerdown=${(e) => this._gestures.start(e, key)}
-          @pointermove=${(e) => this._gestures.move(e)}
-          @pointercancel=${(e) => this._gestures.cancel(e)}
-          @pointerleave=${(e) => this._gestures.cancel(e)}
-          @lostpointercapture=${(e) => this._gestures.cancel(e)}
-          @pointerup=${(e) => this._gestures.finish(e, key, (kind) => this._activate(kind, item))}
           @keydown=${(e) => {
 			if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
 		}}
@@ -1875,6 +1915,7 @@ var KrisinformationAlertCard = class extends i {
 		const lang = (this.hass?.language || this.hass?.locale?.language || "en").toLowerCase();
 		const dict = {
 			en: {
+				wrong_sensor: "Wrong sensor. Check card settings.",
 				confirm_action: "Run action",
 				action_failed: "Action failed. Check the action, target, confirmation settings and your permissions.",
 				no_alerts: "No matching active alerts",
@@ -1916,6 +1957,7 @@ var KrisinformationAlertCard = class extends i {
 				unknown: "Unknown"
 			},
 			sv: {
+				wrong_sensor: "Fel sensor. Kontrollera kortets inställningar.",
 				confirm_action: "Kör åtgärden",
 				action_failed: "Åtgärden misslyckades. Kontrollera åtgärd, mål, bekräftelse och behörigheter.",
 				no_alerts: "Inga aktiva VMA i urvalet",
@@ -2040,6 +2082,7 @@ var KrisinformationAlertCard = class extends i {
 };
 // src/editor.js
 var editorText = {
+	wrong_sensor: ["Wrong sensor. Check the source selected for", "Fel sensor. Kontrollera vald källa för"],
 	entity: ["VMA sensor", "VMA-sensor"],
 	news_entity: ["News sensor", "Nyhetssensor"],
 	notices_entity: ["Notices sensor", "Notissensor"],
@@ -2101,6 +2144,7 @@ var KrisinformationAlertCardEditor = class extends i {
     .container { padding: 8px 0 0 0; }
     .meta-fields { margin: 16px 0; }
     .meta-fields h3 { margin: 0; font-size: 1rem; }
+    [role=alert] { color: var(--error-color, currentColor); overflow-wrap: anywhere; }
     .meta-fields p { margin: 4px 0 8px; color: var(--secondary-text-color); }
     .meta-row {
       display: grid;
@@ -2316,8 +2360,10 @@ var KrisinformationAlertCardEditor = class extends i {
 			hold_action: this._config.hold_action || {}
 		};
 		const filledOrder = this._metaOrder();
+		const wrong = wrongFields(this.hass, this._config);
 		return b`
       <div class="container">
+        ${wrong.length ? b`<div role="alert">${this._text("wrong_sensor")} ${wrong.map((field) => this._text(field)).join(", ")}.</div>` : null}
         <ha-form
           .hass=${this.hass}
           .data=${data}

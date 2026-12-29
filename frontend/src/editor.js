@@ -1,7 +1,9 @@
 import { LitElement, html, css } from 'lit';
 import { migrateConfig } from './config.js';
+import { wrongFields } from './status.js';
 
 const editorText = {
+  wrong_sensor: ['Wrong sensor. Check the source selected for', 'Fel sensor. Kontrollera vald källa för'],
   entity: ['VMA sensor', 'VMA-sensor'],
   news_entity: ['News sensor', 'Nyhetssensor'],
   notices_entity: ['Notices sensor', 'Notissensor'],
@@ -74,6 +76,7 @@ export class KrisinformationAlertCardEditor extends LitElement {
     .container { padding: 8px 0 0 0; }
     .meta-fields { margin: 16px 0; }
     .meta-fields h3 { margin: 0; font-size: 1rem; }
+    [role=alert] { color: var(--error-color, currentColor); overflow-wrap: anywhere; }
     .meta-fields p { margin: 4px 0 8px; color: var(--secondary-text-color); }
     .meta-row {
       display: grid;
@@ -192,9 +195,11 @@ export class KrisinformationAlertCardEditor extends LitElement {
     };
 
     const filledOrder = this._metaOrder();
+    const wrong = wrongFields(this.hass, this._config);
 
     return html`
       <div class="container">
+        ${wrong.length ? html`<div role="alert">${this._text('wrong_sensor')} ${wrong.map((field) => this._text(field)).join(', ')}.</div>` : null}
         <ha-form
           .hass=${this.hass}
           .data=${data}

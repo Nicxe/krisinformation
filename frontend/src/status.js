@@ -2,6 +2,28 @@ const fields = { vma: 'entity', news: 'news_entity', notices: 'notices_entity' }
 
 export const sourceId = (config, source) => config?.[fields[source]];
 
+export function wrongSensor(hass, config, source) {
+  const id = sourceId(config, source);
+  if (!id) return false;
+  const entry = hass?.entities?.[id];
+  if (entry?.platform === 'krisinformation') {
+    if (['news', 'notices'].includes(entry.translation_key)) {
+      return source !== entry.translation_key;
+    }
+    const data = hass?.states?.[id]?.attributes;
+    if (Array.isArray(data?.alerts) && !Array.isArray(data?.items)) return source !== 'vma';
+    if (source === 'vma' && Array.isArray(data?.items) && !Array.isArray(data?.alerts)) return true;
+  }
+  // Older registries may omit translation keys. Keep the first content slot
+  // when both slots refer to the same entity, without guessing from its name.
+  return source === 'notices' && id === config.news_entity;
+}
+
+export function wrongFields(hass, config) {
+  return Object.keys(fields).filter((source) => wrongSensor(hass, config, source))
+    .map((source) => fields[source]);
+}
+
 export function sensorEnvironment(state) {
   if (!state || ['unavailable', 'unknown'].includes(state.state)) return undefined;
   const value = state.attributes?.environment;
