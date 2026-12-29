@@ -166,6 +166,42 @@ Sensors show what is available now. Events tell automations what changed. To rec
 | News | `krisinformation_new_news` | `krisinformation_updated_news` | `krisinformation_removed_news` |
 | Notices | `krisinformation_new_notice` | `krisinformation_updated_notice` | `krisinformation_removed_notice` |
 
+### Match a particular installation
+
+All lifecycle events carry `config_entry_id`, `source` (`vma`, `news`, `notices`), `environment` (`production` or `test`), `identifier`, `incident_id` (null for content), `revision`, `reason` and `confirmed`. Test VMA has [separate event names](#try-the-sensors-and-card-with-srs-test-feed). The two content feeds always use `production`.
+
+A national warning can reach multiple entries. To notify for just one entry, copy its `config_entry_id` from the event in **Developer Tools → Events** and match it in the trigger. Replace the sample ID below. The queued mode lets two different incidents run in sequence if the first action is still busy.
+
+```yaml
+alias: "Krisinformation warnings for one entry"
+mode: queued
+max: 20
+triggers:
+  - trigger: event
+    event_type: krisinformation_new_alert
+    event_data:
+      config_entry_id: "REPLACE_WITH_YOUR_ENTRY_ID"
+      environment: production
+      confirmed: true
+actions:
+  - action: persistent_notification.create
+    data:
+      notification_id: "vma_{{ trigger.event.data.incident_id }}"
+      title: "{{ trigger.event.data.info.event or 'VMA' }}"
+      message: "{{ trigger.event.data.info.description }}"
+```
+
+For idempotent processing, remember the combination of source, environment, event type, incident or content ID and revision. Include the entry ID to keep deliveries separate. Omit it to combine duplicate national messages in the same language across entries. Treat revision as opaque. An update can be the first message you see, so listen for updates too if you need that coverage.
+
+| VMA event in production | Reason | Meaning |
+| --- | --- | --- |
+| `krisinformation_new_alert`, `krisinformation_updated_alert`, `krisinformation_canceled_alert` | `new`, `updated`, `canceled` | Confirmed CAP message |
+| `krisinformation_translated_alert` | `translated` | Requested translation arrived for the same message. The selected language changed without a second new alert. |
+| `krisinformation_missing_alert` | `missing` | Previous active incident no longer present in the eligible feed |
+| `krisinformation_expired_alert` | `expired` | Validity ended |
+
+The last two events carry the previous message with `confirmed: false`. Never use them as an official all-clear. In test mode the corresponding names are `krisinformation_test_translated_alert`, `krisinformation_test_missing_alert` and `krisinformation_test_expired_alert`.
+
 **After a restart**, the first successful VMA check shows matching alerts in the sensors without announcing them as new. For news and notices, the integration remembers previously seen items, so changes made while Home Assistant was offline can trigger events. Changing the area or enabling a source starts a fresh comparison.
 
 ### Mobile notification for a new VMA
@@ -176,6 +212,7 @@ SR uses the Common Alerting Protocol (CAP) for VMA messages. The automation read
 
 ```yaml
 alias: "Krisinformation new VMA"
+mode: queued
 triggers:
   - trigger: event
     event_type: krisinformation_new_alert
@@ -192,10 +229,11 @@ VMA events cover the selected area regardless of minimum sensor severity and the
 
 ### Mobile notification for a news article
 
-New and updated news and notice events include `source` (`news` or `notices`) and fields such as `headline`, `preamble` and `body_text`. They follow the integration’s content filters before the item limit is applied. Removed events carry only `source` and `identifier`.
+New and updated news and notice events include `source` (`news` or `notices`) and fields such as `headline`, `preamble` and `body_text`. They follow the integration’s content filters before the item limit is applied. New and updated items carry `reason` of `new` or `updated`. Removed events keep `source`, `identifier` and the last known revision without article text. They carry `confirmed: false`. A `filtered_out` item still exists in the response but fails a local filter. For `not_in_feed`, the provider response no longer contains the item. A rolling news window can cause this. No deletion is assumed.
 
 ```yaml
 alias: "Krisinformation new article"
+mode: queued
 triggers:
   - trigger: event
     event_type: krisinformation_new_news

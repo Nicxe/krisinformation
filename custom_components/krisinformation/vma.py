@@ -172,10 +172,12 @@ def resolve_incidents(
                 msg["identifier"],
             ),
         )
-        if (
-            latest["msgType"] != "Cancel"
-            and parse_time(latest["info"]["expires"]) <= now
-        ):
-            continue
         selected[incident] = {**latest, "incident_id": incident}
     return selected
+
+
+def expired(message: dict, now: datetime) -> bool:
+    """Only non-cancellation messages have a required end time."""
+    return (
+        message["msgType"] != "Cancel" and parse_time(message["info"]["expires"]) <= now
+    )

@@ -36,6 +36,12 @@ from .const import (
     DEFAULT_TIMEOUT_SECONDS,
     DOMAIN,
     EVENT_CANCELED_ALERT,
+    EVENT_MISSING_ALERT,
+    EVENT_EXPIRED_ALERT,
+    EVENT_TRANSLATED_ALERT,
+    EVENT_TEST_MISSING_ALERT,
+    EVENT_TEST_EXPIRED_ALERT,
+    EVENT_TEST_TRANSLATED_ALERT,
     EVENT_NEW_ALERT,
     EVENT_UPDATED_ALERT,
     EVENT_TEST_CANCELED_ALERT,
@@ -75,10 +81,29 @@ from .helpers import (
     vma_device_identifier,
 )
 from .runtime_data import KrisinformationRuntimeData
-from .vma import InvalidFeed, resolve_incidents, validate_feed
+from .vma import InvalidFeed, expired, resolve_incidents, validate_feed
 
 _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+_EVENT_NAMES = {
+    API_ENV_PRODUCTION: {
+        "new": EVENT_NEW_ALERT,
+        "updated": EVENT_UPDATED_ALERT,
+        "canceled": EVENT_CANCELED_ALERT,
+        "missing": EVENT_MISSING_ALERT,
+        "expired": EVENT_EXPIRED_ALERT,
+        "translated": EVENT_TRANSLATED_ALERT,
+    },
+    API_ENV_TEST: {
+        "new": EVENT_TEST_NEW_ALERT,
+        "updated": EVENT_TEST_UPDATED_ALERT,
+        "canceled": EVENT_TEST_CANCELED_ALERT,
+        "missing": EVENT_TEST_MISSING_ALERT,
+        "expired": EVENT_TEST_EXPIRED_ALERT,
+        "translated": EVENT_TEST_TRANSLATED_ALERT,
+    },
+}
 
 _RE_WHITESPACE = re.compile(r"\s+")
 
@@ -324,6 +349,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         # State tracking for events
         self._incident_state: Dict[str, Dict[str, Any]] = {}
         self._events_initialized = False
+        self._selected_languages: set[tuple[str, str]] = set()
         self._source_timestamp: datetime | None = None
 
         self._user_agent = self._compose_user_agent()
@@ -503,7 +529,11 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
     def _process_snapshot(self, messages: list[dict]) -> dict[str, list[dict]]:
         """Use the same revisions for states and events, before display filters."""
         filters = self._get_filters()
-        current = resolve_incidents(messages, filters["statuses"], dt_util.utcnow())
+        now = dt_util.utcnow()
+        current = resolve_incidents(messages, filters["statuses"], now)
+        expired_ids = {key for key, message in current.items() if expired(message, now)}
+        for key in expired_ids:
+            del current[key]
         active = []
         updates = []
         for message in current.values():
@@ -517,32 +547,67 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                 "Cancel",
             }:
                 updates.append(message)
-        self._emit_events(current)
+        self._emit_events(current, expired_ids, now)
         return {"alerts": active, "messages": updates}
 
-    def _emit_events(self, current: dict[str, dict]) -> None:
-        """Only explicit CAP cancellations can announce an official all-clear."""
+    @callback
+    def _publish_event(self, message: dict, reason: str) -> None:
+        """Attach stable automation context without changing the sensor snapshot."""
+        language = message["info"]["language"] or ""
+        self.hass.bus.async_fire(
+            _EVENT_NAMES[self.environment][reason],
+            {
+                **message,
+                "config_entry_id": self.config_entry.entry_id,
+                "source": "vma",
+                "reason": reason,
+                "confirmed": reason not in {"missing", "expired"},
+                "revision": f"{message['identifier']}:{language}",
+            },
+        )
+
+    def _emit_events(
+        self, current: dict[str, dict], expired_ids: set[str], now: datetime
+    ) -> None:
+        """Compare complete snapshots. Reserve canceled for explicit CAP Cancel."""
         previous_state = self._incident_state
         self._incident_state = current
+        # Remember a delivered language only while this incident revision exists.
+        selected = {
+            (incident, message["identifier"])
+            for incident, message in current.items()
+            if message["info"]["language"] == self._get_language()
+        }
+        arrived = selected - self._selected_languages
+        self._selected_languages.intersection_update(
+            (incident, message["identifier"]) for incident, message in current.items()
+        )
+        self._selected_languages.update(selected)
         if not self._events_initialized:
             self._events_initialized = True
             return
-        names = {
-            "Alert": EVENT_NEW_ALERT,
-            "Update": EVENT_UPDATED_ALERT,
-            "Cancel": EVENT_CANCELED_ALERT,
-        }
-        if self.environment == API_ENV_TEST:
-            names = {
-                "Alert": EVENT_TEST_NEW_ALERT,
-                "Update": EVENT_TEST_UPDATED_ALERT,
-                "Cancel": EVENT_TEST_CANCELED_ALERT,
-            }
+        reasons = {"Alert": "new", "Update": "updated", "Cancel": "canceled"}
         for incident, message in current.items():
             previous = previous_state.get(incident)
             if previous and (
                 previous["identifier"] == message["identifier"]
                 and previous["msgType"] == message["msgType"]
             ):
+                if (
+                    message["msgType"] != "Cancel"
+                    and (incident, message["identifier"]) in arrived
+                ):
+                    self._publish_event(message, "translated")
                 continue
-            self.hass.bus.async_fire(names[message["msgType"]], message)
+            self._publish_event(message, reasons[message["msgType"]])
+
+        for incident in sorted(previous_state.keys() - current.keys()):
+            previous = previous_state[incident]
+            if previous["msgType"] == "Cancel":
+                continue
+            reason = (
+                "expired"
+                if incident in expired_ids or expired(previous, now)
+                else "missing"
+            )
+            self._publish_event(previous, reason)
