@@ -1,0 +1,40 @@
+name: Fast-forward after publication
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  sync:
+    if: >-
+      github.event_name == 'release' && github.event.action == 'published' &&
+      github.ref_type == 'tag' &&
+      github.event.release.target_commitish == (github.event.release.prerelease && 'beta' || 'main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the published commit and complete branch history
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          # Only this job needs authenticated Git commands after checkout.
+          persist-credentials: true
+
+      - name: Verify the release and fast-forward the target
+        shell: bash
+        env:
+          SOURCE_BRANCH: ${{ github.event.release.prerelease && 'beta' || 'main' }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          source_tip=$(git rev-parse --verify "refs/remotes/origin/$SOURCE_BRANCH^{commit}")
+          if [[ $source_tip != "$GITHUB_SHA" || ! $WORKFLOW_SHA =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Unexpected release or workflow revision" >&2
+            exit 1
+          fi
+          # Read the script from the immutable workflow revision, never the tag's working tree.
+          git cat-file blob "$WORKFLOW_SHA:scripts/sync_release_branch.sh" > "$RUNNER_TEMP/sync_release_branch.sh"
+          bash "$RUNNER_TEMP/sync_release_branch.sh" "$SOURCE_BRANCH"

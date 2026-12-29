@@ -350,3 +350,5 @@ Each GitHub release publishes `krisinformation.zip`, including the integration a
 ## Contributing
 
 Contributions, bug reports, and feedback are welcome through GitHub issues and pull requests.
+
+See [validation and delivery](docs/delivery.md) for pull request checks, dependency updates and publication safeguards.
