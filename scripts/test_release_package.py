@@ -35,6 +35,15 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(len(zf.namelist()), len(FILES))
             self.assertIn("__init__.py", zf.namelist())
             self.assertEqual(json.loads(zf.read("manifest.json"))["version"], VERSION)
+            self.assertEqual(
+                json.loads(zf.read("manifest.json"))["categories"],
+                ["weather_alerts.public_warnings"],
+            )
+            for name, size in (("brand/icon.png", 256), ("brand/icon@2x.png", 512)):
+                image = zf.read(name)
+                self.assertEqual(image, (self.component / name).read_bytes())
+                self.assertEqual(image[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(image[16:24], size.to_bytes(4, "big") * 2)
             for name in (
                 CARD,
                 "strings.json",

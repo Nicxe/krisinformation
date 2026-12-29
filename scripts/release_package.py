@@ -17,6 +17,8 @@ FILES = (
     "__init__.py",
     "api.py",
     "binary_sensor.py",
+    "brand/icon.png",
+    "brand/icon@2x.png",
     "card_files.py",
     "card_health.py",
     "config_flow.py",
@@ -52,7 +54,7 @@ def payload(component: Path, version: str) -> dict[str, bytes]:
     candidates = {
         file.relative_to(component).as_posix()
         for file in component.rglob("*")
-        if file.suffix in {".js", ".json", ".py"}
+        if file.suffix in {".js", ".json", ".png", ".py"}
         and file.relative_to(component).parts[0] != "tests"
         and not any(part.startswith(".") for part in file.relative_to(component).parts)
     }

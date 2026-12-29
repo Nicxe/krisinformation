@@ -20,17 +20,24 @@ work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 
 run_phase() (
-  local phase="$1" archive="$2"
-  mkdir "$work/$phase"
-  cd "$work/$phase"
+  local phase="$1" archive="${2:-}"
+  if [[ "$phase" == restart ]]; then
+    # Start another process with exactly what the upgraded installation left.
+    cd "$work/upgrade"
+  else
+    mkdir "$work/$phase"
+    cd "$work/$phase"
+  fi
   export PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 RELEASE_TEST_PHASE="$phase"
   unset PYTEST_ADDOPTS PYTEST_PLUGINS
-  cp "$script_dir/test_installed_release.py" .
-  if [[ "$phase" == upgrade || "$phase" == rollback ]]; then
-    cp -R "$work/backup/.storage" "$work/backup/www" .
+  if [[ "$phase" != restart ]]; then
+    cp "$script_dir/test_installed_release.py" .
+    if [[ "$phase" == upgrade || "$phase" == rollback ]]; then
+      cp -R "$work/backup/.storage" "$work/backup/www" "$work/backup/baseline.json" .
+    fi
+    mkdir -p www
+    "$python_bin" -m zipfile -e "$archive" custom_components/krisinformation
   fi
-  mkdir -p www
-  "$python_bin" -m zipfile -e "$archive" custom_components/krisinformation
   echo "Testing installed release ($phase)"
   "$python_bin" -m pytest -p no:respx -q -o asyncio_mode=auto \
     -o asyncio_default_fixture_loop_scope=function test_installed_release.py
@@ -40,6 +47,7 @@ run_phase() (
 run_phase clean "$candidate"
 run_phase previous "$previous"
 mkdir "$work/backup"
-cp -R "$work/previous/.storage" "$work/previous/www" "$work/backup/"
+cp -R "$work/previous/.storage" "$work/previous/www" "$work/previous/baseline.json" "$work/backup/"
 run_phase upgrade "$candidate"
+run_phase restart
 run_phase rollback "$previous"

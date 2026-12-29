@@ -4,6 +4,30 @@ Open one pull request against `dev`. Wait for every applicable check, confirm th
 tested head and base are still current and inspect the push run after merge.
 Repeat those checks during a separately approved promotion.
 
+## Before requesting beta
+
+1. Compare the tested PR revision with the second parent of the merge and
+   the previous green `dev` with its first parent. Require a successful push
+   validation for that exact merge. Check the actual branch rules separately.
+2. Verify the [compatibility contract](compatibility.md), including the
+   [migration notes](../MIGRATION.md). Run the README automations with local
+   service doubles. Confirm that a test message, a different entry and
+   recovery from unavailable do not send a production notification.
+3. Compare the HA development component, installed resource and served module
+   against the tested revision. Verify setup, reload, restart, the four
+   entities and their availability independently. Never attach a real
+   notification service to the test feed.
+4. Observe the unchanged candidate on a development instance for at least
+   24 hours. If older SR responses recur, extend observation to 48 hours.
+   Record source health, stale totals, changed content, maximum consecutive
+   failures, recovery times and effects on the other sources. A reload
+   resets the counters. Record interruptions and restart the observation
+   window if the version changes.
+5. Review the combined changes and remaining operational risks. Hold
+   promotion for unexplained losses of coverage, duplicate notifications,
+   replayed cancellations, failed recovery or any failed check. Promotion
+   and publication are separate decisions.
+
 ## Checks and permissions
 
 The existing required check **validate / validate** now evaluates all four
@@ -38,6 +62,8 @@ manual review. Check actual repository rules before relying on enforcement.
 Consider requiring the aggregate check and a pull request on development and
 beta branches after reviewing how the sync bot will be allowed to fast-forward.
 Changing rulesets and bypass rights requires a separate repository decision.
+Where the target lacks required checks, keep dependency merges manual.
+Verify the author, target, head SHA and full validation before merging.
 
 ## Updating pins
 
@@ -77,6 +103,14 @@ push workflow being started by a workflow token.
 
 ## Release package
 
+The two icons in `brand/` are the original files from
+[home-assistant/brands#6528](https://github.com/home-assistant/brands/pull/6528).
+Keep both image sizes in the archive. The manifest uses the
+[public warnings category](https://contributors.home-assistant.io/core/integrations/categories/).
+Check the locked frontend build via npm, from the repository root and
+from an unrelated directory. All three invocations must reproduce the
+same shipped file, including generated module path comments.
+
 The repository manifest is a development placeholder. The release hook uses
 the computed version only inside the archive, leaving the working tree intact.
 The asset remains `custom_components/krisinformation.zip`. Its root is the
@@ -100,7 +134,9 @@ Keep the previous published asset and a full Home Assistant backup.
 
 CI runs the actual prepare plugin with temporary versions in a disposable tree.
 It exercises the installed component in separate Linux HA test processes using
-a mock provider, real stores and the checksum-verified 2.6.0 asset. To repeat the
+a mock provider, real stores and the checksum-verified 2.6.0 asset.
+Cover clean install, 2.6.0 baseline, upgrade, restart and restore from the
+pre-upgrade backup. Include production and test entries. To repeat the
 upgrade check in the Linux test environment, run the following after building
 the sample and downloading the [2.6.0 asset](https://github.com/Nicxe/krisinformation/releases/tag/v2.6.0).
 
@@ -117,3 +153,8 @@ HACS-managed installation when the asset is available there. For rollback,
 restore the matching configuration, registries, dashboard and history from
 the pre-upgrade backup along with the previous component. A code downgrade
 alone can leave newer persisted data behind.
+
+The regression suite also replays 2,880 one-minute VMA polls with a simulated
+clock. This exercises twelve incidents including older, empty and replayed
+responses, explicit cancellations and retention cleanup. Keep the separate
+real-time development observation before a beta decision.

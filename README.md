@@ -85,6 +85,8 @@ Entity IDs depend on your configured name and location. Use the state in automat
 
 Both VMA entities count an updated warning while it remains active. Cancellations and control messages never count. When the option to show updates and cancellations is enabled, `messages` contains the selected updates and cancellations in the current response. Otherwise it is an empty list. Use `incident_id` to distinguish incidents and `identifier` for the individual CAP message. See the [migration guide](MIGRATION.md#vma-incident-counting) for older templates.
 
+The order of `alerts` is not a priority or recency guarantee. Avoid using `alerts[0]` as the newest or most severe warning. Loop over all active incidents or select the intended `incident_id`. One CAP message can describe more than one incident.
+
 A malformed VMA response or a source timestamp older than the last successful one makes both VMA entities unavailable. The integration keeps the previous snapshot for comparison. An unchanged source timestamp and a valid empty list are both allowed. Check for `unavailable` before using a zero count in an automation.
 
 News can include several days of history. An item in the list does not necessarily mean an emergency is ongoing. If one feed is down at startup, the other enabled feeds can still load. The affected entities remain unavailable until their source recovers. Home Assistant retries setup automatically if every enabled feed fails. Disabled news or notice feeds make no API requests.
@@ -251,20 +253,25 @@ mode: queued
 max: 20
 triggers:
   - trigger: event
-    event_type: krisinformation_new_alert
+    event_type:
+      - krisinformation_new_alert
+      - krisinformation_updated_alert
     event_data:
       config_entry_id: "REPLACE_WITH_YOUR_ENTRY_ID"
+      source: vma
       environment: production
       confirmed: true
 actions:
   - action: persistent_notification.create
     data:
-      notification_id: "vma_{{ trigger.event.data.incident_id }}"
+      notification_id: "vma_{{ trigger.event.data.config_entry_id }}_{{ trigger.event.data.incident_id }}"
       title: "{{ trigger.event.data.info.event or 'VMA' }}"
       message: "{{ trigger.event.data.info.description }}"
 ```
 
-For idempotent processing, remember the combination of source, environment, event type, incident or content ID and revision. Include the entry ID to keep deliveries separate. Omit it to combine duplicate national messages in the same language across entries. Treat revision as opaque. An update can be the first message you see, so listen for updates too if you need that coverage.
+The notification ID keeps one visible notification per entry and incident. An update can be the first message you receive. This example replaces the visible text on an update. It does not dismiss a notification automatically.
+
+To detect repeated deliveries within a short time window, remember the combination of `config_entry_id`, `source`, `environment`, event type, `reason`, incident or content ID and `revision`. Use `incident_id` for VMA and `identifier` for news and notices. Treat revisions as opaque. Omit the entry ID only if you deliberately combine identical national messages across entries. A crash or failed save after publication may repeat an event. Delivery to the event bus cannot guarantee that an automation or phone received a message.
 
 | VMA event in production | Reason | Meaning |
 | --- | --- | --- |
@@ -275,15 +282,37 @@ For idempotent processing, remember the combination of source, environment, even
 
 The last two events carry the previous message with `confirmed: false`. Never use them as an official all-clear. In test mode the corresponding names are `krisinformation_test_translated_alert`, `krisinformation_test_missing_alert` and `krisinformation_test_expired_alert`.
 
-**After a restart**, the first successful VMA check shows matching alerts in the sensors without announcing them as new. For news and notices, the integration remembers previously seen items, so changes made while Home Assistant was offline can trigger events. Changing the area or enabling a source starts a fresh comparison.
+**After startup or reload**, the first successful VMA check shows matching alerts in the sensors without announcing them as new. Check the sensors if you need to know about an incident already in progress. For news and notices, the integration remembers previously seen items, so changes made while Home Assistant was offline can trigger events. Changing the area or enabling a source starts a fresh comparison.
 
 During startup, news and notices wait for Home Assistant to finish starting before publishing changes. Only the latest successful snapshot per source is compared. Reloading keeps the comparison history. Permanently removing the entry clears it. [Read about the one-time history upgrade](MIGRATION.md#news-and-notice-history).
 
-Use the entry ID, source, item ID, reason and revision together to detect repeated deliveries within a short time window. A crash or failed save after publication may repeat an event. Delivery to the event bus cannot guarantee that an automation or phone received a message.
+### Track the end of a period with active warnings
+
+Replace the binary sensor ID with your own. This records a direct transition from active to inactive in the production feed. A transition from `unavailable` to `off` after a network error will not trigger it. A zero count can also result from expiry, a changed filter or a missing warning. Only an explicit cancellation confirms that an authority canceled a particular incident.
+
+```yaml
+alias: "Krisinformation active count returned to zero"
+mode: queued
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.krisinformation_aktiva_vma_hela_sverige
+    from: "on"
+    to: "off"
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state.attributes.get('environment') == 'production'
+         and trigger.to_state.attributes.get('environment') == 'production' }}
+actions:
+  - action: persistent_notification.create
+    data:
+      title: "Krisinformation"
+      message: "No active warnings currently match this sensor. Check the official status."
+```
 
 ### Mobile notification for a new VMA
 
-In the automation editor, choose **Manual event received** and enter `krisinformation_new_alert` as the event type. To use either complete example below, create a new automation, choose **Edit in YAML**, paste the example and replace `notify.mobile_app_your_phone` with your phone’s notification action.
+In the automation editor, choose **Manual event received** and enter `krisinformation_new_alert` as the event type. To use either mobile example below, create a new automation, choose **Edit in YAML**, paste the example and replace both `REPLACE_WITH_YOUR_ENTRY_ID` and `notify.mobile_app_your_phone`.
 
 SR uses the Common Alerting Protocol (CAP) for VMA messages. The automation reads the alert text from `trigger.event.data.info.description`. Other useful fields under `info` are `headline`, `instruction` and `severity`. Some fields can be empty, so the example provides fallback text.
 
@@ -293,6 +322,11 @@ mode: queued
 triggers:
   - trigger: event
     event_type: krisinformation_new_alert
+    event_data:
+      config_entry_id: "REPLACE_WITH_YOUR_ENTRY_ID"
+      source: vma
+      environment: production
+      confirmed: true
 actions:
   - action: notify.mobile_app_your_phone
     data:
@@ -314,6 +348,11 @@ mode: queued
 triggers:
   - trigger: event
     event_type: krisinformation_new_news
+    event_data:
+      config_entry_id: "REPLACE_WITH_YOUR_ENTRY_ID"
+      source: news
+      environment: production
+      confirmed: true
 actions:
   - action: notify.mobile_app_your_phone
     data:
@@ -333,7 +372,7 @@ Use a separate Home Assistant test instance without real alert automations.
 
 ### Try the VMA automation on demand
 
-1. Copy the VMA example into a new automation. Change `event_type` to `krisinformation_demo_vma` and `action` to `persistent_notification.create` before saving.
+1. Copy the **Mobile notification for a new VMA** example into a new automation. Set `event_type` to `krisinformation_demo_vma`, remove the entire `event_data` filter from this demo copy and change `action` to `persistent_notification.create` before saving.
 2. Open [Settings > Tools > Events](https://my.home-assistant.io/redirect/tools_events) and enter `krisinformation_demo_vma` as the event type. Paste the following YAML into **Event data** and select **Fire event**.
 
 ```yaml
@@ -348,7 +387,7 @@ Look for the test notification in Home Assistant. This checks the automation onl
 
 In the integration options, select **Test** for the VMA feed (called **VMA API environment** in earlier versions). This replaces the live VMA feed on that instance. News and notices still use the regular Krisinformation.se API.
 
-The integration checks about once a minute. The first successful snapshot can populate the card without firing events. For a test automation, use `krisinformation_test_new_alert` with a local notification. SR determines when an eligible message is available. See [test feed migration](MIGRATION.md#separate-vma-test-events).
+The integration checks about once a minute. The first successful snapshot can populate the card without firing events. In a separate test automation, use `krisinformation_test_new_alert`, match `environment: test` and your test entry ID, and use a local notification. SR determines when an eligible message is available. See [test feed migration](MIGRATION.md#separate-vma-test-events).
 
 Both VMA entities expose `environment` even with no messages. For sensor-based automations, require `environment` to equal `production` and check availability before acting. A test feed can change the same sensor states. The [SR contract](https://vmaapi.sr.se/swagger/v3.0/swagger.json) distinguishes the test endpoint from the status on each message.
 
