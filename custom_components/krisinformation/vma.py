@@ -254,6 +254,14 @@ def resolve_incidents(
         sent = parse_time(latest["sent"]).timestamp()
         identifier = latest["identifier"]
         kind = latest["msgType"]
+        until = max(
+            (
+                parse_time(m["info"]["expires"]).timestamp()
+                for m in candidates
+                if m["msgType"] != "Cancel"
+            ),
+            default=0,
+        )
         prior = next_history.get(incident)
         if prior:
             same_time = sent == prior["sent"]
@@ -273,6 +281,11 @@ def resolve_incidents(
                     raise InvalidFeed(
                         "Only an older revision of an active VMA is present"
                     )
+                # A superseded alert can first arrive after its cancellation.
+                # Retain this boundary without mutating the committed history
+                # if a later incident invalidates the response.
+                if until > prior["until"]:
+                    next_history[incident] = {**prior, "until": until}
                 continue
         # A short-lived update or a cancellation can replace a longer-lived
         # alert. Keep the boundary through that original expiry, even across gaps.
@@ -280,14 +293,6 @@ def resolve_incidents(
             None
             if kind == "Cancel"
             else parse_time(latest["info"]["expires"]).timestamp()
-        )
-        until = max(
-            (
-                parse_time(m["info"]["expires"]).timestamp()
-                for m in candidates
-                if m["msgType"] != "Cancel"
-            ),
-            default=0,
         )
         replaced = set(referenced)
         if prior:
