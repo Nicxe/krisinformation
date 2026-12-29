@@ -208,6 +208,10 @@ The last two events carry the previous message with `confirmed: false`. Never us
 
 **After a restart**, the first successful VMA check shows matching alerts in the sensors without announcing them as new. For news and notices, the integration remembers previously seen items, so changes made while Home Assistant was offline can trigger events. Changing the area or enabling a source starts a fresh comparison.
 
+During startup, news and notices wait for Home Assistant to finish starting before publishing changes. Only the latest successful snapshot per source is compared. Reloading keeps the comparison history. Permanently removing the entry clears it. [Read about the one-time history upgrade](MIGRATION.md#news-and-notice-history).
+
+Use the entry ID, source, item ID, reason and revision together to detect repeated deliveries within a short time window. A crash or failed save after publication may repeat an event. Delivery to the event bus cannot guarantee that an automation or phone received a message.
+
 ### Mobile notification for a new VMA
 
 In the automation editor, choose **Manual event received** and enter `krisinformation_new_alert` as the event type. To use either complete example below, create a new automation, choose **Edit in YAML**, paste the example and replace `notify.mobile_app_your_phone` with your phone’s notification action.
