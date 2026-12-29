@@ -141,7 +141,7 @@ Grouping applies to the selected rows. Source groups appear in the order **VMA, 
 
 Each configured source has a status. An empty VMA feed means no active alerts matched the integration settings. A missing sensor, unavailable feed, unknown state, invalid data and a card filter with no matches have separate messages. Other working feeds remain visible. If the editor cannot identify one installation unambiguously, select the sensors yourself.
 
-If you see **Wrong sensor**, check that each sensor belongs to the selected source. Selecting the same sensor for both news and notices displays it once. When Home Assistant omits source metadata, the first content field takes precedence. Correct the fields in the card editor. The card leaves your saved settings intact.
+If you see **Wrong sensor**, check each field in the card editor. A sensor selected for both news and notices appears at most once. The card uses the source identified by Home Assistant, even if a filter hides it. If that information is missing and `filter_sources` allows only one of the two, the card uses that field. If both are allowed it uses News. Switching chips leaves the source and your saved settings intact.
 
 The VMA label distinguishes the test feed, live feed and an unknown environment. An exercise also has its own label. With details enabled, instructions stay visible when the row is collapsed. If there are no separate instructions the card displays the message. Times follow the Home Assistant profile and its selected time zone.
 
@@ -167,7 +167,7 @@ Consecutive items have a consistent 8-pixel gap, including items inside the same
 
 Tap a row or use Enter or Space to open the corresponding entity. The visual editor can also configure navigation, a URL, an action or no action. A hold requires a configured hold action. A double tap on one row uses its double-tap action or one tap if unset. Expanding details and following links are separate controls.
 
-You can drag across text to copy it without triggering the row action. Rows wrap to fit the card, including narrow columns on a wide dashboard.
+Drag across text to copy it without triggering the row action. In Chromium, double-clicking a word may both select the word and run the double-tap action. Rows wrap to fit the card, including narrow columns on a wide dashboard.
 
 For a dashboard popup, use `action: navigate` with a quoted fragment such as `navigation_path: "#vma-popup"`. This keeps the current dashboard path and query. The second press of a double tap must start within 250 ms of the first release. A press lasting at least 500 ms counts as a hold.
 

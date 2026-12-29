@@ -2,6 +2,12 @@ const fields = { vma: 'entity', news: 'news_entity', notices: 'notices_entity' }
 
 export const sourceId = (config, source) => config?.[fields[source]];
 
+export function sourceFilter(config) {
+  return Array.isArray(config?.filter_sources)
+    ? config.filter_sources.map((value) => String(value).toLowerCase())
+    : [];
+}
+
 export function wrongSensor(hass, config, source) {
   const id = sourceId(config, source);
   if (!id) return false;
@@ -14,9 +20,14 @@ export function wrongSensor(hass, config, source) {
     if (Array.isArray(data?.alerts) && !Array.isArray(data?.items)) return source !== 'vma';
     if (source === 'vma' && Array.isArray(data?.items) && !Array.isArray(data?.alerts)) return true;
   }
-  // Older registries may omit translation keys. Keep the first content slot
-  // when both slots refer to the same entity, without guessing from its name.
-  return source === 'notices' && id === config.news_entity;
+  // With no verified identity, honor the saved filter before falling back to
+  // the first content field. Switching chips must never reclassify a sensor.
+  if (source !== 'vma' && config.news_entity === config.notices_entity) {
+    const allowed = sourceFilter(config);
+    const noticesOnly = allowed.includes('notices') && !allowed.includes('news');
+    return source !== (noticesOnly ? 'notices' : 'news');
+  }
+  return false;
 }
 
 export function wrongFields(hass, config) {

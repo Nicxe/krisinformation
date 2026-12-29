@@ -116,6 +116,99 @@ async function checkSourceFields(page) {
 
   const both = (id) => ({ type, news_entity: id, notices_entity: id });
   const repeated = both(config.notices_entity);
+  const unverified = { ...hass, entities: {
+    [config.notices_entity]: { platform: 'krisinformation' },
+    [config.news_entity]: { platform: 'krisinformation' },
+  } };
+  // Saved dashboards can reuse a sensor in both slots. If its identity is
+  // unknown, honor the only included slot, otherwise keep the first one.
+  for (const [filter_sources, selected, counts] of [
+    [['notices'], 'notices', []],
+    [['NOTICES'], 'notices', []],
+    [['vma', 'notices'], 'notices', []],
+    [['news'], 'news', []],
+    [['notices', 'news'], 'news', ['1', '1', '—']],
+    [[], 'news', ['1', '1', '—']],
+    [['vma'], 'news', []],
+  ]) {
+    const saved = { ...repeated, filter_sources };
+    const card = await mountCard(page, saved, unverified);
+    const excluded = selected === 'news' ? 'notices' : 'news';
+    const hidden = filter_sources.length === 1 && filter_sources[0] === 'vma';
+    await verify(card, hidden ? {} : { [selected]: headlines.notices }, [excluded], 'Wrong sensor');
+    await assertStatus(card, selected, 'available');
+    assert.deepEqual(await card.locator('.source-count').allTextContents(), counts);
+    assert.equal(await card.locator('.empty.filtered').count(), hidden ? 1 : 0);
+    if (counts.length) {
+      await card.getByRole('button', { name: /^Notices\b/ }).click();
+      await verify(card, {}, ['notices'], 'Wrong sensor');
+      assert.deepEqual(await card.locator('.source-count').allTextContents(), counts);
+      await card.getByRole('button', { name: /^News\b/ }).click();
+      await verify(card, { news: headlines.notices }, ['notices'], 'Wrong sensor');
+    }
+  }
+
+  // A later registry update can prove that the selected slot is wrong.
+  // Keep the saved filter: never present verified news as notices or vice versa.
+  for (const [actual, filtered] of [['news', 'notices'], ['notices', 'news']]) {
+    const id = config[actual + '_entity'];
+    const saved = { ...both(id), filter_sources: [filtered] };
+    const card = await mountCard(page, saved, unverified);
+    await verify(card, { [filtered]: headlines[actual] }, [actual], 'Wrong sensor');
+    await card.evaluate(async (element, entities) => {
+      element.hass = { ...element.hass, entities };
+      await element.updateComplete;
+    }, registered.entities);
+    await verify(card, {}, [filtered], 'Wrong sensor');
+    await assertStatus(card, actual, 'available');
+    const corrected = { ...saved, filter_sources: [actual] };
+    const original = await card.evaluate(async (element, next) => {
+      element.setConfig(next);
+      await element.updateComplete;
+      return next;
+    }, corrected);
+    assert.deepEqual(original, corrected);
+    await verify(card, { [actual]: headlines[actual] }, [filtered], 'Wrong sensor');
+  }
+
+  const savedNotice = { ...repeated, filter_sources: ['notices'], custom_setting: { keep: true } };
+  const unavailable = { ...hass, states: { ...hass.states, [config.notices_entity]: {
+    ...hass.states[config.notices_entity], state: 'unavailable',
+  } } };
+  const recovering = await mountCard(page, savedNotice, unavailable);
+  await verify(recovering, {}, ['news'], 'Wrong sensor');
+  await assertStatus(recovering, 'notices', 'unavailable');
+  await recovering.evaluate(async (card, current) => {
+    card.hass = current;
+    await card.updateComplete;
+  }, hass);
+  await verify(recovering, { notices: headlines.notices }, ['news'], 'Wrong sensor');
+
+  const editorResult = await page.evaluate(async ({ tag, saved, current }) => {
+    const editor = await customElements.get(tag).getConfigElement();
+    const changes = [];
+    editor.addEventListener('config-changed', (event) => changes.push(event.detail.config));
+    editor.setConfig(saved);
+    editor.hass = current;
+    document.body.replaceChildren(editor);
+    await editor.updateComplete;
+    const warning = () => editor.shadowRoot.querySelector('[role="alert"]')?.textContent;
+    const before = warning();
+    const form = editor.shadowRoot.querySelector('ha-form');
+    form.dispatchEvent(new CustomEvent('value-changed', {
+      detail: { value: { ...form.data, filter_sources: ['news'] } },
+    }));
+    await editor.updateComplete;
+    return { before, after: warning(), saved, changes };
+  }, { tag, saved: savedNotice, current: unverified });
+  assert.match(editorResult.before, /News sensor/);
+  assert.match(editorResult.after, /Notices sensor/);
+  assert.deepEqual(editorResult.saved, savedNotice);
+  assert.equal(editorResult.changes.length, 1, 'only a user edit may emit a configuration change');
+  for (const [key, value] of Object.entries({ ...savedNotice, filter_sources: ['news'] })) {
+    assert.deepEqual(editorResult.changes[0][key], value, `editor preserves ${key}`);
+  }
+
   const late = await mountCard(page, repeated, hass);
   await verify(late, { news: headlines.notices }, ['notices'], 'Wrong sensor');
   // Only the registry changed. The actual notices sensor now takes precedence.
