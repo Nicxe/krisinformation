@@ -6,8 +6,19 @@ export class RowGestures {
 
   start(event, key) {
     if (event.button !== 0 || event.isPrimary === false) return;
+    const node = event.currentTarget;
+    const time = performance.now();
+    const pending = this.#pending.get(node);
+    // Reserve the first tap on the second down. A slow release must not
+    // dispatch the first action halfway through a double tap or a hold.
+    const double = pending?.key === key && time < pending.deadline;
+    if (pending) {
+      clearTimeout(pending.timer);
+      this.#pending.delete(node);
+      if (!double && pending.key === key) pending.tap();
+    }
     this.#active.set(event.pointerId, {
-      node: event.currentTarget, key, time: performance.now(), x: event.clientX, y: event.clientY,
+      node, key, time, double, x: event.clientX, y: event.clientY,
     });
   }
 
@@ -28,19 +39,20 @@ export class RowGestures {
     this.cancel(event);
     const node = event.currentTarget;
     if (event.button !== 0 || !press || press.node !== node || press.key !== key) return;
-    const pending = this.#pending.get(node);
-    clearTimeout(pending?.timer);
-    this.#pending.delete(node);
     if (performance.now() - press.time >= 500) {
       fire('hold');
-    } else if (pending?.key === key) {
+    } else if (press.double) {
       fire('double_tap');
     } else {
+      const deadline = performance.now() + 250;
+      const tap = () => {
+        if (node.isConnected && node.dataset.row === key) fire('tap');
+      };
       const timer = setTimeout(() => {
         this.#pending.delete(node);
-        if (node.isConnected && node.dataset.row === key) fire('tap');
+        tap();
       }, 250);
-      this.#pending.set(node, { key, timer });
+      this.#pending.set(node, { key, timer, deadline, tap });
     }
   }
 

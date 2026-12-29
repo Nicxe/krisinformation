@@ -51,18 +51,30 @@ function serviceCall(hass, action) {
   requireValid(record(data));
   if ('data' in action) requireValid(record(action.data) && !('service_data' in action));
   if ('service_data' in action) requireValid(record(action.service_data));
+  // Older editors wrote target: {} when the user selected no separate destination.
+  if ('target' in action) requireValid(record(action.target));
+  const target = action.target && Object.keys(action.target).length ? action.target : undefined;
+  const description = hass.services?.[domain]?.[service];
   const embedded = Object.fromEntries(Object.entries(data).filter(([key]) => targetKeys.includes(key)));
-  if ('target' in action) {
-    validateTarget(action.target);
+  if ('target' in action && !target) {
+    requireValid(Object.getPrototypeOf(action.target) === Object.prototype &&
+      record(description) && !description.target && !Object.keys(embedded).length);
+  }
+  if (target) {
+    validateTarget(target);
     // Merging two destinations can silently replace a narrower target.
     requireValid(Object.keys(embedded).length === 0);
   } else if (Object.keys(embedded).length) {
     validateTarget(embedded);
   } else {
-    const description = hass.services?.[domain]?.[service];
     requireValid(record(description) && !description.target);
   }
-  return () => hass.callService(domain, service, data, action.target);
+  if (!description?.target) {
+    for (const key of targetKeys) {
+      if (description?.fields?.[key]?.required) requireValid(target?.[key] ?? embedded[key]);
+    }
+  }
+  return () => hass.callService(domain, service, data, target);
 }
 
 function localPath(value) {
@@ -90,7 +102,9 @@ export async function performAction(card, action, entityId, label) {
     }
     case 'navigate': {
       const path = action.navigation_path;
-      requireValid(localPath(path));
+      const fragment = nonempty(path) && path.startsWith('#') && nonempty(path.slice(1)) &&
+        !/[\\\u0000-\u001f\u007f]/.test(path);
+      requireValid(fragment || localPath(path));
       requireValid(!('navigation_replace' in action) || typeof action.navigation_replace === 'boolean');
       run = () => {
         const replace = action.navigation_replace === true;
