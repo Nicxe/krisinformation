@@ -1,7 +1,7 @@
 {
   "domain": "krisinformation",
   "name": "Krisinformation",
-  "after_dependencies": ["http", "lovelace"],
+  "after_dependencies": ["http", "lovelace", "websocket_api"],
   "codeowners": ["@Nicxe"],
   "config_flow": true,
   "documentation": "https://github.com/Nicxe/krisinformation",

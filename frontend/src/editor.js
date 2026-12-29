@@ -1,4 +1,5 @@
 import { LitElement, html, css } from 'lit';
+import { migrateConfig } from './config.js';
 
 const editorText = {
   entity: ['VMA sensor', 'VMA-sensor'],
@@ -101,7 +102,7 @@ export class KrisinformationAlertCardEditor extends LitElement {
   `;
 
   setConfig(config) {
-    this._config = config;
+    this._config = migrateConfig(config);
   }
 
   render() {

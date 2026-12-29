@@ -153,6 +153,15 @@ for (const [format, expected] of [
   dateCard.setConfig({ ...card.config, date_format: format });
   assert.equal(dateCard._fmtTs(stamp), expected);
 }
+dateCard.hass = { ...dateCard.hass, locale: profile, config: { time_zone: 'Europe/Stockholm' } };
+for (const [format, expected] of [
+  ['weekday_time', 'Tuesday 00:15'],
+  ['day_month_time', '1 January 00:15'],
+  ['day_month_time_year', '1 January 2041 00:15'],
+]) {
+  dateCard.setConfig({ ...card.config, date_format: format });
+  assert.equal(dateCard._fmtTs('2040-12-31T23:15:00Z'), expected, format);
+}
 if (originalZone === undefined) delete process.env.TZ;
 else process.env.TZ = originalZone;
 
@@ -229,12 +238,14 @@ const legacyConfig = Object.freeze({
   type: 'custom:krisinformation-alert-card',
   entity: 'sensor.local_warnings',
   show_areas: false,
+  show_description: false,
   filter_areas: ['Göteborg'],
 });
 const legacyCard = new Card();
 legacyCard.setConfig(legacyConfig);
 assert.ok(legacyCard.getCardSize() > 0);
 assert.equal(legacyCard.config.show_area, false);
+assert.equal(legacyCard.config.show_details, false);
 legacyCard.hass = {
   states: {
     'sensor.local_warnings': {
@@ -249,8 +260,21 @@ legacyCard.hass = {
   },
 };
 assert.deepEqual(legacyCard._visibleAlerts().map((item) => item.headline), ['Local warning']);
-legacyCard.setConfig({ ...legacyConfig, show_area: true });
+legacyCard.setConfig({ ...legacyConfig, show_area: true, show_details: true });
 assert.equal(legacyCard.config.show_area, true, 'explicit show_area overrides show_areas');
+assert.equal(legacyCard.config.show_details, true, 'explicit show_details overrides show_description');
+
+const legacyEditor = new Editor();
+legacyEditor.hass = legacyCard.hass;
+legacyEditor.setConfig(legacyConfig);
+assert.equal(legacyEditor._isMetaShown('area'), false);
+assert.equal(legacyEditor._isMetaShown('text'), false);
+legacyEditor._valueChanged({ detail: { value: { title: 'Updated' } } });
+assert.deepEqual(legacyEditor._config.filter_areas, ['Göteborg']);
+assert.equal(legacyEditor._config.show_details, false);
+legacyEditor.setConfig({ ...legacyConfig, show_area: true, show_details: true });
+assert.equal(legacyEditor._isMetaShown('area'), true);
+assert.equal(legacyEditor._isMetaShown('text'), true);
 
 // Keep custom entity IDs and explicit sorting when editing a combined card.
 const savedFeed = Object.freeze({
@@ -293,6 +317,57 @@ savedCard.hass = {
   states: { ...savedCard.hass.states, 'sensor.bulletins': contentState([]) },
 };
 assert.deepEqual(savedCard._visibleAlerts().map((item) => item.identifier), ['vma-1', 'notice-1']);
+
+// Suggested entities must be sensors from one identifiable integration entry.
+const suggestions = (...args) => {
+  const { entity, news_entity, notices_entity } = Card.getStubConfig(...args);
+  return [entity, news_entity, notices_entity];
+};
+const empty = ['', '', ''];
+const candidates = {
+  states: {
+    ...savedCard.hass.states,
+    'sensor.other_warnings': { attributes: { alerts: [] } },
+    'sensor.temperature': { attributes: {} },
+    'binary_sensor.active': { attributes: { alerts: [] } },
+  },
+  entities: {
+    'sensor.local_warnings': { platform: 'krisinformation', device_id: 'vma' },
+    'sensor.bulletins': { platform: 'krisinformation', device_id: 'content', translation_key: 'news' },
+    'sensor.updates': { platform: 'krisinformation', device_id: 'content', translation_key: 'notices' },
+    'sensor.other_warnings': { platform: 'other' },
+    'binary_sensor.active': { platform: 'krisinformation', device_id: 'vma' },
+  },
+  devices: {
+    vma: { config_entry_id: 'local' },
+    content: { config_entries: ['local'] },
+  },
+};
+const recommended = ['sensor.local_warnings', 'sensor.bulletins', 'sensor.updates'];
+assert.deepEqual(suggestions(candidates), recommended);
+assert.deepEqual(suggestions(candidates, ['sensor.bulletins'], recommended), recommended);
+assert.deepEqual(suggestions(candidates, [], ['sensor.local_warnings']), [recommended[0], '', '']);
+const olderRegistry = {
+  states: candidates.states,
+  entities: {
+    'sensor.bulletins': { platform: 'krisinformation', device_id: 'content' },
+    'sensor.updates': { platform: 'krisinformation', device_id: 'content' },
+  },
+};
+assert.deepEqual(suggestions(olderRegistry), ['', '', 'sensor.updates'], 'empty items give no role');
+assert.deepEqual(suggestions({
+  ...olderRegistry,
+  states: { ...olderRegistry.states, 'sensor.bulletins': card.hass.states['sensor.news'] },
+}), ['', 'sensor.bulletins', 'sensor.updates']);
+assert.deepEqual(suggestions(candidates, ['sensor.other_warnings', 'sensor.temperature', 'binary_sensor.active']), empty);
+assert.deepEqual(suggestions({ states: candidates.states }), empty, 'missing ownership metadata');
+assert.deepEqual(suggestions({
+  ...candidates, devices: { ...candidates.devices, content: { config_entry_id: 'another' } },
+}), empty, 'never combine sensors from different locations');
+assert.deepEqual(suggestions({
+  ...candidates,
+  entities: { ...candidates.entities, 'sensor.other_warnings': { platform: 'krisinformation' } },
+}), empty, 'duplicate VMA candidates require manual selection');
 
 assert.equal(window.customCards[0].type, 'krisinformation-alert-card');
 // Existing dashboards can still reference a second versioned resource URL.

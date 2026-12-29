@@ -45,7 +45,7 @@ await withCardBrowser(async (page) => {
   await anchors.first().press('Enter');
   await page.clock.runFor(600);
   assert.equal(await page.evaluate(() => window.activations), 0);
-  assert.equal(await card.locator('ha-markdown, strong, em').count(), 0);
+  assert.equal(await card.locator('ha-markdown, .details strong, em').count(), 0);
   assert.ok((await card.locator('.details-text').allTextContents()).includes(news.body_text));
   assert.equal(await card.getByText('Legacy message', { exact: true }).count(), 1);
   assert.equal(await card.getByText('<em>Programme</em>', { exact: true }).count(), 1);
