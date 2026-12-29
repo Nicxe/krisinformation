@@ -32,11 +32,14 @@ The integration deliberately does not use Krisinformation's editorial `/notifica
 
 You can also add `https://github.com/Nicxe/krisinformation` manually in HACS as an integration.
 
+Select **Download** in HACS, restart Home Assistant and refresh the browser. When upgrading, take a full backup first. Keep the existing integration entry and dashboard cards.
+
 ### Manual installation
 
-1. Download `krisinformation.zip` from the [latest release](https://github.com/Nicxe/krisinformation/releases).
-2. Extract the `krisinformation` folder to `config/custom_components/`.
-3. Restart Home Assistant.
+1. Download the **krisinformation.zip** asset from the [release](https://github.com/Nicxe/krisinformation/releases). The source code download has a different layout.
+2. Take a full backup before upgrading. Extract the files to an empty staging directory. The archive has `manifest.json`, `__init__.py`, `translations/` and `www/` at its root.
+3. Put the complete contents in `config/custom_components/krisinformation/`. On an upgrade, move the previous component directory outside `custom_components` first. Check that the manifest is directly at `config/custom_components/krisinformation/manifest.json`.
+4. Restart Home Assistant and refresh the browser. For an existing installation, check the [migration notes](MIGRATION.md) before enabling alert automations again.
 
 Add the integration with this button:
 

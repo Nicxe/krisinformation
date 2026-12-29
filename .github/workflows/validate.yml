@@ -51,10 +51,24 @@ jobs:
           python -m pip check
 
       - name: Ruff
-        run: ./scripts/run_ruff_ci.sh
+        run: |
+          ./scripts/run_ruff_ci.sh
+          python -m ruff check scripts/*.py
+          python -m ruff format --check scripts/*.py
 
       - name: Tests
         run: ./scripts/run_tests.sh
+
+      - name: Fetch and verify the published upgrade baseline
+        run: |
+          curl -fsSL --retry 3 https://github.com/Nicxe/krisinformation/releases/download/v2.6.0/krisinformation.zip -o "$RUNNER_TEMP/previous.zip"
+          echo "a197c1ba0e03a5324a4756b014c0f225c6464c11e8e928202c84de993368ff40  $RUNNER_TEMP/previous.zip" | sha256sum --check
+
+      - name: Exercise clean install, upgrade and rollback with isolated archives
+        run: |
+          python scripts/test_release_package.py
+          python scripts/release_package.py 3.0.0-dev.0
+          bash scripts/test_installed_release.sh "$RUNNER_TEMP/previous.zip" custom_components/krisinformation.zip
 
   check_card_syntax:
     runs-on: ubuntu-latest
@@ -88,6 +102,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.14"
+
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "26.15.0"
@@ -98,6 +116,9 @@ jobs:
           npm ci --ignore-scripts --no-audit
           npm audit --package-lock-only --include=dev --ignore-scripts --audit-level=high
           npm --prefix frontend audit --package-lock-only --include=dev --ignore-scripts --audit-level=high
+
+      - name: Check both release formats without publishing
+        run: node scripts/test_release_prepare.mjs
 
       - name: Lint workflows and exercise branch synchronization offline
         run: |
