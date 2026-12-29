@@ -6,18 +6,22 @@ import asyncio
 from copy import deepcopy
 from datetime import timedelta
 import json
+import traceback
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs
 
 import pytest
+from aiohttp import ClientConnectionError, ClientResponseError
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from custom_components.krisinformation.api import (
     KrisinformationApiClient,
     KrisinformationApiConnectionError,
+    KrisinformationApiError,
     KrisinformationApiResponseError,
+    KrisinformationApiTimeoutError,
 )
 from custom_components.krisinformation.const import (
     INTEGRATION_VERSION,
@@ -166,6 +170,63 @@ async def test_invalid_payload_raises_response_error(
 
     with pytest.raises(KrisinformationApiResponseError):
         await client.async_get_news(language="sv-SE")
+
+
+@pytest.mark.parametrize("failure", ["network", "http", "timeout"])
+async def test_api_exceptions_hide_provider_details(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    failure: str,
+) -> None:
+    """Keep unknown response text and request parameters out of tracebacks."""
+    private = "private-provider-text"
+    url = "https://example.org/private-query"
+    errors = {
+        "network": ClientConnectionError(f"{private} {url}"),
+        "http": ClientResponseError(
+            MagicMock(real_url=url), (), status=403, message=private
+        ),
+        "timeout": TimeoutError(private),
+    }
+    aioclient_mock.get(KRISINFORMATION_NEWS_URL, exc=errors[failure])
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+    with pytest.raises(KrisinformationApiError) as caught:
+        await client.async_get_news(language="sv-SE")
+    trace = "".join(traceback.format_exception(caught.value))
+    assert private not in trace
+    assert url not in trace
+    if failure == "http":
+        assert "403" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("error_type", "category"),
+    [
+        (KrisinformationApiTimeoutError, "timeout"),
+        (KrisinformationApiConnectionError, "network"),
+        (KrisinformationApiResponseError, "invalid_response"),
+    ],
+)
+async def test_content_errors_use_safe_categories(
+    hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
+    error_type: type[KrisinformationApiError],
+    category: str,
+) -> None:
+    """Keep arbitrary API error descriptions out of logs and HA tracebacks."""
+    private = "private-provider-text https://example.org/private-query"
+    client = AsyncMock(spec=KrisinformationApiClient)
+    client.async_get_notices.side_effect = error_type(private)
+    entry = MockConfigEntry(domain="krisinformation", version=5)
+    coordinator = KrisinformationNoticesCoordinator(hass, client, entry)
+    await coordinator.async_refresh()
+    assert coordinator.health.error == category
+    assert coordinator.health.last_failure_at is not None
+    assert coordinator.last_exception is not None
+    trace = "".join(traceback.format_exception(coordinator.last_exception))
+    for value in private.split():
+        assert value not in trace
+        assert value not in caplog.text
 
 
 async def test_content_coordinators_are_independent(

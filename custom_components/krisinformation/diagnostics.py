@@ -1,45 +1,98 @@
+"""Diagnostics contain source health only. Keep user and provider data private."""
+
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
-from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    API_ENV_PRODUCTION,
+    API_ENV_TEST,
+    CONF_INCLUDE_NEWS,
+    CONF_INCLUDE_NOTICES,
+    INCLUDE_NEWS_DEFAULT,
+    INCLUDE_NOTICES_DEFAULT,
+)
+from .runtime_data import KrisinformationRuntimeData
+
+_ERRORS = frozenset(
+    {
+        "timeout",
+        "network",
+        "http",
+        "invalid_response",
+        "older_snapshot",
+        "rate_limited",
+        "unavailable",
+    }
+)
 
 
-TO_REDACT = {"contact"}
+def _iso(when: datetime | None) -> str | None:
+    return when.isoformat() if when is not None else None
 
 
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> dict[str, Any]:
-    runtime_data = entry.runtime_data
-    vma = runtime_data.vma_coordinator
-    news = runtime_data.news_coordinator
-    notices = runtime_data.notices_coordinator
+    """Export a fixed set of fields without config, titles, URLs or item details."""
+    runtime: KrisinformationRuntimeData | None = getattr(entry, "runtime_data", None)
+    if runtime is None:
+        return {"sources": {}, "storage_healthy": None}
 
-    def coordinator_info(coordinator, data: Any) -> dict[str, Any]:
+    def enabled(key: str, default: bool) -> bool:
+        return bool(entry.options.get(key, entry.data.get(key, default)))
+
+    now = dt_util.utcnow()
+
+    def source_info(coordinator, active: bool, *, vma: bool = False) -> dict[str, Any]:
+        health = coordinator.health
+        retry = coordinator.retry
+        deadline = retry.deadline
+        paused = active and deadline is not None and deadline > now
+        error = health.error
+        if paused:
+            # Rate limits survive a reload, unlike coordinator timestamps.
+            error = "rate_limited" if retry.status == 429 else "unavailable"
+        data = coordinator.data
+        count = None
+        if active and data is not None:
+            count = len(data["alerts"]) if vma else len(data)
+        environment = coordinator.environment if vma else API_ENV_PRODUCTION
         return {
-            "last_success": coordinator.last_update_success,
-            "update_interval": coordinator.update_interval.total_seconds()
-            if coordinator.update_interval
+            "enabled": active,
+            "environment": environment
+            if environment in (API_ENV_PRODUCTION, API_ENV_TEST)
             else None,
-            "data": data,
+            "last_success": coordinator.last_update_success if active else None,
+            "update_interval": coordinator.update_interval.total_seconds(),
+            "count": count,
+            "last_attempt_at": _iso(health.last_attempt_at),
+            "last_success_at": _iso(health.last_success_at),
+            "last_failure_at": _iso(health.last_failure_at),
+            "error": error if error in _ERRORS else None,
+            "retry_at": _iso(deadline) if paused else None,
+            "rate_limited": paused and retry.status == 429,
+            "api_version": health.api_version,
+            "latest_api_version": health.latest_api_version,
+            "api_warning": health.api_warning,
         }
 
     return {
-        "config": async_redact_data(dict(entry.data), TO_REDACT),
-        "options": async_redact_data(dict(entry.options), TO_REDACT),
-        "sources": async_redact_data(
-            {
-                "vma": coordinator_info(vma, vma.data or {}),
-                "news": coordinator_info(
-                    news, [item.as_dict() for item in (news.data or ())]
-                ),
-                "notices": coordinator_info(
-                    notices, [item.as_dict() for item in (notices.data or ())]
-                ),
-            },
-            TO_REDACT,
-        ),
+        "storage_healthy": runtime.event_tracker.storage_healthy,
+        "sources": {
+            "vma": source_info(runtime.vma_coordinator, True, vma=True),
+            "news": source_info(
+                runtime.news_coordinator,
+                enabled(CONF_INCLUDE_NEWS, INCLUDE_NEWS_DEFAULT),
+            ),
+            "notices": source_info(
+                runtime.notices_coordinator,
+                enabled(CONF_INCLUDE_NOTICES, INCLUDE_NOTICES_DEFAULT),
+            ),
+        },
     }

@@ -28,16 +28,27 @@ class KrisinformationApiConnectionError(KrisinformationApiError):
     """Raised when the Krisinformation API cannot be reached."""
 
 
+class KrisinformationApiTimeoutError(KrisinformationApiConnectionError):
+    """Raised when the content feed exceeds its request deadline."""
+
+
 class KrisinformationApiResponseError(KrisinformationApiError):
     """Raised when the Krisinformation API returns an invalid response."""
 
 
-class KrisinformationApiRetry(KrisinformationApiResponseError):
+class KrisinformationApiHttpError(KrisinformationApiResponseError):
+    """Retain the status code without the URL, headers or server message."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
+
+class KrisinformationApiRetry(KrisinformationApiHttpError):
     """Provide retry guidance without exposing response content."""
 
     def __init__(self, status: int, retry_after: str | None) -> None:
-        super().__init__(f"HTTP {status}")
-        self.status = status
+        super().__init__(status)
         self.retry_after = retry_after
 
 
@@ -86,18 +97,16 @@ class KrisinformationApiClient:
                         )
                     response.raise_for_status()
                     payload = await response.json(content_type=None)
-        except asyncio.TimeoutError as err:
-            raise KrisinformationApiConnectionError(
+        except TimeoutError:
+            raise KrisinformationApiTimeoutError(
                 f"Request timed out after {DEFAULT_TIMEOUT_SECONDS} seconds"
-            ) from err
+            ) from None
         except ClientResponseError as err:
-            raise KrisinformationApiResponseError(
-                f"API returned HTTP {err.status}: {err.message}"
-            ) from err
-        except ClientError as err:
-            raise KrisinformationApiConnectionError(str(err)) from err
-        except (TypeError, ValueError) as err:
-            raise KrisinformationApiResponseError("API returned invalid JSON") from err
+            raise KrisinformationApiHttpError(err.status) from None
+        except ClientError:
+            raise KrisinformationApiConnectionError("Connection failed") from None
+        except (TypeError, ValueError):
+            raise KrisinformationApiResponseError("API returned invalid JSON") from None
 
         if not isinstance(payload, list) or not all(
             isinstance(item, dict) for item in payload

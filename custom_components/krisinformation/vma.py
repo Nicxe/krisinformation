@@ -15,6 +15,10 @@ class InvalidFeed(ValueError):
     """The snapshot cannot safely replace the last successful one."""
 
 
+class OlderSnapshot(InvalidFeed):
+    """The provider returned an older snapshot than the one in use."""
+
+
 def parse_time(value: Any) -> datetime:
     """Compare only timestamps with explicit offsets."""
     if not isinstance(value, str) or not _TIMESTAMP.fullmatch(value):
@@ -118,7 +122,7 @@ def validate_feed(payload: Any, previous: datetime | None) -> datetime:
         raise InvalidFeed("Expected a VMA feed object")
     timestamp = parse_time(payload.get("timestamp"))
     if previous is not None and timestamp < previous:
-        raise InvalidFeed("VMA snapshot predates the last successful one")
+        raise OlderSnapshot("VMA snapshot predates the last successful one")
     for alert in _objects(payload.get("alerts"), "alerts"):
         _validate_message(alert)
     return timestamp
