@@ -81,7 +81,7 @@ from .helpers import (
     vma_device_identifier,
 )
 from .retry import remove_retries, source_retry
-from .runtime_data import KrisinformationRuntimeData
+from .runtime_data import EntryGuard, KrisinformationRuntimeData
 from .vma import InvalidFeed, expired, resolve_incidents, validate_feed
 
 _LOGGER = logging.getLogger(__name__)
@@ -211,8 +211,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         entry, ["sensor", "binary_sensor"]
     )
 
+    reload_scheduled = False
+
     async def _options_update_listener(hass: HomeAssistant, updated_entry: ConfigEntry):
-        await hass.config_entries.async_reload(updated_entry.entry_id)
+        nonlocal reload_scheduled
+        if reload_scheduled or (
+            updated_entry.data == coordinator.config
+            and updated_entry.options == coordinator.options
+        ):
+            return
+        reload_scheduled = True
+        hass.config_entries.async_schedule_reload(updated_entry.entry_id)
 
     entry.async_on_unload(entry.add_update_listener(_options_update_listener))
     return True
@@ -387,6 +396,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         )
         self.session = session
         self.config_entry = config_entry
+        self._entry_guard = EntryGuard(config_entry)
         self.config = config_entry.data
         self.options = config_entry.options
         self.environment = self._get_effective_option(CONF_API_ENV, API_ENV_PRODUCTION)
@@ -476,6 +486,8 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         except (ValueError, TypeError) as err:
             raise UpdateFailed("Invalid VMA response encoding") from err
 
+        if not self._entry_guard.current:
+            return self.data
         try:
             timestamp = validate_feed(data, self._source_timestamp)
         except InvalidFeed as err:

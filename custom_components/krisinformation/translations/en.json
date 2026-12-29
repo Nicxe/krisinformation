@@ -1,7 +1,8 @@
 {
   "config": {
     "abort": {
-      "reconfigured": "Configuration updated. The integration was reloaded.",
+      "reconfigured": "Configuration updated.",
+      "unchanged": "The configuration was already up to date.",
       "reconfigure_entry_missing": "Could not find the entry to reconfigure."
     },
     "step": {

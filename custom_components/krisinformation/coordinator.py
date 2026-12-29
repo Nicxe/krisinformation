@@ -40,6 +40,7 @@ from .const import (
 )
 from .helpers import county_code_for_location, content_matches_geography
 from .retry import source_retry
+from .runtime_data import EntryGuard
 from .models import NewsItem, NoticeItem
 from .event_tracker import ContentEventTracker
 
@@ -101,6 +102,7 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
         )
         self._client = client
         self._entry = entry
+        self._entry_guard = EntryGuard(entry)
         self.retry = source_retry(
             hass, entry.entry_id, "news", NEWS_UPDATE_INTERVAL_SECONDS
         )
@@ -127,6 +129,8 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
             raise self.retry.defer(err.status, err.retry_after) from err
         except KrisinformationApiError as err:
             raise UpdateFailed(f"Unable to update Krisinformation news: {err}") from err
+        if not self._entry_guard.current:
+            return self.data or ()
         filtered = (
             item
             for item in items
@@ -174,6 +178,7 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
         )
         self._client = client
         self._entry = entry
+        self._entry_guard = EntryGuard(entry)
         self.retry = source_retry(
             hass, entry.entry_id, "notices", NOTICES_UPDATE_INTERVAL_SECONDS
         )
@@ -208,6 +213,8 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
             CONF_INCLUDE_SMHI_WEATHER_WARNINGS,
             INCLUDE_SMHI_WEATHER_WARNINGS_DEFAULT,
         )
+        if not self._entry_guard.current:
+            return self.data or ()
         filtered = (
             item
             for item in items
