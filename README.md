@@ -98,7 +98,7 @@ The integration omits settings, location and article text from its diagnostic da
 
 ## Lovelace card
 
-The integration copies its bundled card to `config/www/krisinformation-alert-card.js` and maintains a cache-busted Lovelace module resource automatically. Reload the browser once after installing or updating.
+The card and visual editor include Lit in [one local module](frontend/README.md). They can load without an external script host. The integration copies its bundled card to `config/www/krisinformation-alert-card.js` and maintains a cache-busted Lovelace module resource automatically. Reload the browser once after installing or updating.
 
 Add **Custom: Krisinformation Alert Card** in the dashboard editor. The original single VMA entity configuration remains supported. To create a combined source-aware feed, select the VMA, news, and notices entities in the visual editor or use YAML:
 

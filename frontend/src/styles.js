@@ -1,0 +1,225 @@
+import { css } from 'lit';
+
+export const styles = css`
+  :host {
+    /* Strength of the severity-tinted background when enabled (used in color-mix) */
+    --kris-alert-bg-strong: 22%;
+    --kris-alert-bg-soft: 12%;
+    /* Optical vertical adjustment for the title in compact (1-row) mode */
+    --kris-alert-compact-title-offset: 2px;
+    /* Outer horizontal padding for the list (set to 0 to align with other cards) */
+    --kris-alert-outer-padding: 0px;
+    /* Consistent separation between consecutive information items */
+    --kris-alert-item-gap: 8px;
+    display: block;
+  }
+
+  ha-card {
+    /* Keep the container tight so stacking multiple transparent cards doesn't show "gaps" */
+    padding: 0;
+    background: transparent;
+    box-shadow: none;
+    border: none;
+    --ha-card-background: transparent;
+    --ha-card-border-width: 0;
+    --ha-card-border-color: transparent;
+  }
+  .alerts {
+    display: flex;
+    flex-direction: column;
+    gap: var(--kris-alert-item-gap, 8px);
+    /* No vertical padding: otherwise it becomes visible whitespace between stacked cards */
+    padding: 0 var(--kris-alert-outer-padding, 0px);
+  }
+  /* Group wrappers otherwise bypass the flex gap between individual items. */
+  .area-group > .alert + .alert {
+    margin-top: var(--kris-alert-item-gap, 8px);
+  }
+  .source-filter {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding: 0 0 10px;
+    scrollbar-width: none;
+  }
+  .source-filter::-webkit-scrollbar { display: none; }
+  .source-chip {
+    appearance: none;
+    border: 1px solid var(--divider-color);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--card-background-color) 92%, var(--primary-color));
+    color: var(--secondary-text-color);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 32px;
+    padding: 5px 11px;
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 600;
+    letter-spacing: 0.015em;
+    white-space: nowrap;
+    transition: border-color 140ms ease, background 140ms ease, color 140ms ease, transform 140ms ease;
+  }
+  .source-chip:hover { transform: translateY(-1px); }
+  .source-chip:focus-visible {
+    outline: 2px solid var(--primary-color);
+    outline-offset: 2px;
+  }
+  .source-chip.active {
+    border-color: color-mix(in srgb, var(--primary-color) 65%, var(--divider-color));
+    background: color-mix(in srgb, var(--primary-color) 14%, var(--card-background-color));
+    color: var(--primary-text-color);
+  }
+  .source-count {
+    min-width: 1.35em;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, currentColor 10%, transparent);
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .alert {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 12px;
+    align-items: start;
+    padding: 12px;
+    border-radius: var(--kris-alert-border-radius, 8px);
+    border: 1px solid var(--divider-color);
+    background: var(--card-background-color);
+    position: relative;
+  }
+  /* Compact (single-line) layout: vertically center the whole row */
+  .alert.compact {
+    align-items: center;
+  }
+
+  /* Optional severity-tinted background (keeps normal card background as base) */
+  .alert.bg-severity {
+    background: linear-gradient(
+        90deg,
+        color-mix(in srgb, var(--kris-accent) var(--kris-alert-bg-strong, 22%), var(--card-background-color)) 0%,
+        color-mix(in srgb, var(--kris-accent) var(--kris-alert-bg-soft, 12%), var(--card-background-color)) 55%,
+        var(--card-background-color) 100%
+      );
+  }
+  .alert::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 4px;
+    border-top-left-radius: inherit;
+    border-bottom-left-radius: inherit;
+    background: var(--kris-accent, var(--primary-color));
+  }
+  .alert.sev-minor { --kris-accent: var(--kris-alert-yellow, #f1c40f); }
+  .alert.sev-moderate { --kris-accent: var(--kris-alert-orange, #e67e22); }
+  .alert.sev-severe { --kris-accent: var(--kris-alert-red, var(--error-color, #e74c3c)); }
+  .alert.sev-extreme { --kris-accent: var(--kris-alert-red, var(--error-color, #e74c3c)); }
+  .alert.sev-unknown { --kris-accent: var(--primary-color); }
+  .alert.source-news { --kris-accent: var(--kris-news-accent, #168aad); }
+  .alert.source-notices { --kris-accent: var(--kris-notice-accent, #d39b00); }
+
+  .icon {
+    width: 32px;
+    height: 32px;
+    margin-inline-start: 4px;
+    margin-top: 2px;
+    color: var(--kris-icon-color, var(--primary-color));
+  }
+  .icon-col {
+    display: flex;
+    align-items: flex-start;
+  }
+  .icon-col.compact {
+    align-items: center;
+  }
+  .content {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .content {
+    align-self: stretch;
+  }
+  /* In compact layout, don't stretch the content; let the grid center it precisely */
+  .content.compact {
+    align-self: center;
+  }
+  .title {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    min-width: 0;
+  }
+  .headline {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .source-badge {
+    flex: 0 0 auto;
+    border: 1px solid color-mix(in srgb, var(--kris-accent) 42%, var(--divider-color));
+    border-radius: 999px;
+    color: color-mix(in srgb, var(--kris-accent) 78%, var(--primary-text-color));
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.07em;
+    line-height: 1;
+    padding: 4px 7px 3px;
+    text-transform: uppercase;
+  }
+  /* In compact mode, apply a tiny optical offset so the text looks centered */
+  .headline.compact {
+    transform: translateY(var(--kris-alert-compact-title-offset, 2px));
+    line-height: 1;
+  }
+  .meta {
+    color: var(--secondary-text-color);
+    font-size: 0.9em;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+  .details { margin-top: 6px; }
+  .details-toggle {
+    color: var(--primary-color);
+    cursor: pointer;
+    user-select: none;
+    font-size: 0.95em;
+  }
+  .toggle-col {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    margin-left: auto;
+  }
+  .toggle-col.compact {
+    align-items: center;
+  }
+  /* Compact toggle when placed in the right column (prevents it from consuming an extra line) */
+  .details-toggle.compact {
+    margin: 0;
+    font-size: 0.9em;
+    white-space: nowrap;
+  }
+  .empty {
+    color: var(--secondary-text-color);
+    padding: 8px var(--kris-alert-outer-padding, 0px);
+  }
+
+  @media (max-width: 480px) {
+    .alert { gap: 9px; padding: 11px 10px; }
+    .icon { width: 28px; height: 28px; }
+    .source-filter { margin-inline: -2px; padding-inline: 2px; }
+    .source-chip { min-height: 30px; padding: 4px 9px; }
+  }
+`;
