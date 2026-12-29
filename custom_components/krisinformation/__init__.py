@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import logging
 import re
 from datetime import datetime, timedelta
@@ -138,19 +139,55 @@ def _get_geocode(selected: Optional[str]) -> str:
     return MUNICIPALITY_MAPPING.get(selected, "")
 
 
+_REMINDER_FAILURES = f"{DOMAIN}_reminder_failures"
+
+
 @callback
-def _test_event_reminder(hass: HomeAssistant, entry: ConfigEntry) -> None:
+def _test_event_reminder(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Link the reminder to its entry without exporting a title or a location."""
-    ir.async_create_issue(
-        hass,
-        DOMAIN,
-        f"test_event_migration_{entry.entry_id}",
-        config_entry_id=entry.entry_id,
-        is_fixable=False,
-        is_persistent=True,
-        severity=ir.IssueSeverity.WARNING,
-        translation_key="test_event_migration",
-    )
+    failures = hass.data.setdefault(_REMINDER_FAILURES, set())
+    try:
+        # Core added the entry link in 2026.11. Never retry a TypeError
+        # from inside the registry as a second call with different arguments.
+        link = {}
+        if "config_entry_id" in inspect.signature(ir.async_create_issue).parameters:
+            link["config_entry_id"] = entry.entry_id
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            f"test_event_migration_{entry.entry_id}",
+            is_fixable=False,
+            is_persistent=True,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="test_event_migration",
+            **link,
+        )
+    except Exception as err:
+        if entry.entry_id not in failures:
+            _LOGGER.warning(
+                "Cannot create test event reminder (%s), will retry on reload",
+                type(err).__name__,
+            )
+            failures.add(entry.entry_id)
+        return False
+    failures.discard(entry.entry_id)
+    return True
+
+
+@callback
+def _remove_reminder(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Unlinked persistent issues on older Core must be removed explicitly."""
+    failures = hass.data.setdefault(_REMINDER_FAILURES, set())
+    try:
+        ir.async_delete_issue(hass, DOMAIN, f"test_event_migration_{entry.entry_id}")
+    except Exception as err:
+        if entry.entry_id not in failures:
+            _LOGGER.warning(
+                "Cannot remove test event reminder (%s)", type(err).__name__
+            )
+            failures.add(entry.entry_id)
+        return
+    failures.discard(entry.entry_id)
 
 
 async def async_setup(hass, config):
@@ -175,7 +212,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         hass, session, entry, timedelta(seconds=VMA_UPDATE_INTERVAL_SECONDS)
     )
     if coordinator.environment == API_ENV_PRODUCTION:
-        ir.async_delete_issue(hass, DOMAIN, f"test_event_migration_{entry.entry_id}")
+        _remove_reminder(hass, entry)
     api_client = KrisinformationApiClient(session)
     guard = EntryGuard(entry)
     event_tracker = ContentEventTracker(hass, entry.entry_id, guard)
@@ -277,6 +314,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Release per-source pauses and history after permanent removal."""
     remove_retries(hass, entry.entry_id)
+    _remove_reminder(hass, entry)
+    hass.data[_REMINDER_FAILURES].discard(entry.entry_id)
     await RevisionHistory(hass, entry.entry_id, "", "").store.async_remove()
     await ContentEventTracker(hass, entry.entry_id).async_remove()
 
@@ -415,11 +454,12 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         _LOGGER.info("Migration to v5 successful")
     if entry.version == 5 and entry.minor_version < 2:
-        if (
-            entry.options.get(CONF_API_ENV, entry.data.get(CONF_API_ENV))
-            == API_ENV_TEST
-        ):
-            _test_event_reminder(hass, entry)
+        if entry.options.get(
+            CONF_API_ENV, entry.data.get(CONF_API_ENV)
+        ) == API_ENV_TEST and not _test_event_reminder(hass, entry):
+            # The reminder is the only 5.2 migration. Leave it pending so
+            # Core retries it on the next load, without blocking live data.
+            return True
         hass.config_entries.async_update_entry(entry, minor_version=2)
     return True
 
