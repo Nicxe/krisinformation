@@ -223,6 +223,76 @@ assert.equal(card._alerts().length, 1, 'legacy single-entity configuration shoul
 assert.equal(card._alerts()[0].source_type, 'vma');
 assert.throws(() => card.setConfig({}), /at least one Krisinformation entity/);
 
+// Saved dashboard YAML reaches setConfig before Home Assistant may provide hass.
+const legacyConfig = Object.freeze({
+  type: 'custom:krisinformation-alert-card',
+  entity: 'sensor.local_warnings',
+  show_areas: false,
+  filter_areas: ['Göteborg'],
+});
+const legacyCard = new Card();
+legacyCard.setConfig(legacyConfig);
+assert.ok(legacyCard.getCardSize() > 0);
+assert.equal(legacyCard.config.show_area, false);
+legacyCard.hass = {
+  states: {
+    'sensor.local_warnings': {
+      state: '2',
+      attributes: {
+        alerts: [
+          { areas: 'Göteborg', severity: 'Severe', headline: 'Local warning' },
+          { areas: 'Lund', severity: 'Severe', headline: 'Other warning' },
+        ],
+      },
+    },
+  },
+};
+assert.deepEqual(legacyCard._visibleAlerts().map((item) => item.headline), ['Local warning']);
+legacyCard.setConfig({ ...legacyConfig, show_area: true });
+assert.equal(legacyCard.config.show_area, true, 'explicit show_area overrides show_areas');
+
+// Keep custom entity IDs and explicit sorting when editing a combined card.
+const savedFeed = Object.freeze({
+  type: 'custom:krisinformation-alert-card',
+  entity: 'sensor.local_warnings',
+  news_entity: 'sensor.bulletins',
+  notices_entity: 'sensor.updates',
+  sort_order: 'severity_then_time',
+});
+const contentState = (items) => ({
+  state: String(items.length),
+  attributes: { items, latest: items[0] ?? null },
+});
+const savedCard = new Card();
+savedCard.hass = {
+  ...card.hass,
+  states: {
+    'sensor.local_warnings': { ...card.hass.states['sensor.vma'], state: '1' },
+    'sensor.bulletins': contentState([
+      ...card.hass.states['sensor.news'].attributes.items,
+      { identifier: 'news-2', headline: 'Earlier news', updated: '2026-08-21T09:00:00+02:00' },
+    ]),
+    'sensor.updates': contentState(card.hass.states['sensor.notices'].attributes.items),
+  },
+};
+const savedEditor = new Editor();
+savedEditor.hass = savedCard.hass;
+savedEditor.setConfig(savedFeed);
+savedEditor._valueChanged({ detail: { value: { title: 'Local information' } } });
+savedCard.setConfig(savedEditor._config);
+assert.equal(savedCard.config.title, 'Local information');
+assert.deepEqual(savedCard._visibleAlerts().map((item) => [item.identifier, item._entity_id]), [
+  ['vma-1', 'sensor.local_warnings'],
+  ['news-1', 'sensor.bulletins'],
+  ['notice-1', 'sensor.updates'],
+  ['news-2', 'sensor.bulletins'],
+], 'read all items once even when latest is present');
+savedCard.hass = {
+  ...savedCard.hass,
+  states: { ...savedCard.hass.states, 'sensor.bulletins': contentState([]) },
+};
+assert.deepEqual(savedCard._visibleAlerts().map((item) => item.identifier), ['vma-1', 'notice-1']);
+
 assert.equal(window.customCards[0].type, 'krisinformation-alert-card');
 const styles = Card.styles.strings.join('');
 assert.match(styles, /--kris-alert-item-gap:\s*8px/);
