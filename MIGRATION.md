@@ -1,5 +1,13 @@
 # Migration Guide
 
+## VMA incident counting
+
+When upgrading from 2.6.0 or earlier, keep the same VMA entities. A warning that SR updates remains active. The count, binary sensor and `alerts` now describe active incidents. Multiple revisions for one incident count once, and one message naming two incidents can supply two list entries. Use `incident_id` for grouping. The original `incidents` string is retained.
+
+If you used `include_update_cancel` to read cancellations from `alerts`, read the new `messages` attribute instead. The option is preserved and enables this separate list on both VMA entities. It contains updates and explicit cancellations from the current response. It has no history. A cancellation can have empty information fields.
+
+Review automations that treated a disappearing warning as an official all-clear. Only an explicit SR Cancel now triggers `krisinformation_canceled_alert`. The binary sensor switching off means there are no matching active warnings in the latest valid snapshot. It cannot confirm that authorities issued an all-clear.
+
 ## Who is this for?
 
 This guide is for users who previously installed the alert card from `Nicxe/krisinformation-alert-card`.
