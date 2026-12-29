@@ -1,7 +1,8 @@
 {
   "config": {
     "abort": {
-      "reconfigured": "Konfiguration uppdaterad. Integrationen laddades om.",
+      "reconfigured": "Konfigurationen har uppdaterats.",
+      "unchanged": "Konfigurationen var redan aktuell.",
       "reconfigure_entry_missing": "Kunde inte hitta posten att konfigurera om."
     },
     "step": {
