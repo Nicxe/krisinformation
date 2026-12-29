@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 from pytest_homeassistant.common import MockConfigEntry
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
@@ -199,8 +199,14 @@ async def test_history_upgrade_keeps_membership_without_mass_updates(
     old_items = {original.identifier: "a" * 64, "gone": "b" * 64}
     await store.async_save({source: {"scope": "same", "items": old_items}})
     events: list[Event] = []
+
+    @callback
+    def record(event: Event) -> None:
+        # Observe dispatch order without racing two executor jobs.
+        events.append(event)
+
     for verb in ("new", "updated", "removed"):
-        hass.bus.async_listen(f"krisinformation_{verb}_{suffix}", events.append)
+        hass.bus.async_listen(f"krisinformation_{verb}_{suffix}", record)
 
     for _ in range(2):
         tracker = ContentEventTracker(hass, "upgrade")
