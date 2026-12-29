@@ -133,7 +133,10 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
         filtered_items = tuple(filtered)
         if self._event_tracker:
             await self._event_tracker.async_process(
-                "news", filtered_items, scope=_content_scope(self._entry, "news")
+                "news",
+                filtered_items,
+                scope=_content_scope(self._entry, "news"),
+                unfiltered_ids=frozenset(item.identifier for item in items),
             )
         return filtered_items[
             : _entry_option(self._entry, CONF_MAX_ITEMS, MAX_ITEMS_DEFAULT)
@@ -208,6 +211,7 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
                 "notices",
                 filtered_items,
                 scope=_content_scope(self._entry, "notices"),
+                unfiltered_ids=frozenset(item.identifier for item in items),
             )
         return filtered_items[
             : _entry_option(self._entry, CONF_MAX_ITEMS, MAX_ITEMS_DEFAULT)

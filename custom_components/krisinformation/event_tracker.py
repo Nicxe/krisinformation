@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
 from .const import (
+    API_ENV_PRODUCTION,
     DOMAIN,
     EVENT_NEW_NEWS,
     EVENT_NEW_NOTICE,
@@ -43,6 +44,7 @@ class ContentEventTracker:
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         self._hass = hass
+        self._entry_id = entry_id
         self._store = Store[dict[str, Any]](
             hass, 1, f"{DOMAIN}.{entry_id}.content_events"
         )
@@ -67,6 +69,7 @@ class ContentEventTracker:
         items: tuple[ContentItem, ...],
         *,
         scope: str,
+        unfiltered_ids: frozenset[str] = frozenset(),
     ) -> None:
         """Emit lifecycle events for one successful filtered snapshot."""
         async with self._lock:
@@ -85,25 +88,43 @@ class ContentEventTracker:
             if current == previous:
                 return
 
+            context = {
+                "config_entry_id": self._entry_id,
+                "source": source,
+                "environment": API_ENV_PRODUCTION,
+                "incident_id": None,
+            }
             current_items = {item.identifier: item for item in items}
-            for identifier in sorted(current.keys() - previous.keys()):
-                item = current_items[identifier]
-                self._hass.bus.async_fire(
-                    _EVENT_TYPES[source]["new"],
-                    {"source": source, **item.as_dict()},
-                )
-            for identifier in sorted(current.keys() & previous.keys()):
-                if current[identifier] == previous[identifier]:
-                    continue
-                item = current_items[identifier]
-                self._hass.bus.async_fire(
-                    _EVENT_TYPES[source]["updated"],
-                    {"source": source, **item.as_dict()},
-                )
+            for reason, identifiers in (
+                ("new", current.keys() - previous.keys()),
+                ("updated", current.keys() & previous.keys()),
+            ):
+                for identifier in sorted(identifiers):
+                    if current[identifier] == previous.get(identifier):
+                        continue
+                    self._hass.bus.async_fire(
+                        _EVENT_TYPES[source][reason],
+                        {
+                            **current_items[identifier].as_dict(),
+                            **context,
+                            "reason": reason,
+                            "confirmed": True,
+                            "revision": current[identifier],
+                        },
+                    )
             for identifier in sorted(previous.keys() - current.keys()):
+                # Absence alone cannot distinguish deletion from a moving API window.
                 self._hass.bus.async_fire(
                     _EVENT_TYPES[source]["removed"],
-                    {"source": source, "identifier": identifier},
+                    {
+                        **context,
+                        "identifier": identifier,
+                        "reason": "filtered_out"
+                        if identifier in unfiltered_ids
+                        else "not_in_feed",
+                        "confirmed": False,
+                        "revision": previous[identifier],
+                    },
                 )
 
             self._state[source] = {"scope": scope, "items": current}
