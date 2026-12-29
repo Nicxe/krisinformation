@@ -304,6 +304,30 @@ await withCardBrowser(async (page) => {
   assert.deepEqual(await calls(), [], 'drag must not run a hold or a tap');
   await tap();
   assert.deepEqual(await calls(), [turnOn], 'a later intentional tap must still work');
+
+  await mount(gestures);
+  const headline = page.locator('.alert.source-vma .headline');
+  const textBox = await headline.evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const { x, y, width, height } = range.getBoundingClientRect();
+    return { x, y, width, height };
+  });
+  const line = textBox.y + textBox.height / 2;
+  await page.mouse.move(textBox.x + 1, line);
+  await page.mouse.down();
+  await page.mouse.move(textBox.x + textBox.width - 1, line, { steps: 10 });
+  await page.mouse.up();
+  await settle();
+  assert.match(await page.evaluate(() => getSelection().toString()), /ictional dri/);
+  assert.deepEqual(await calls(), [], 'selecting an alert must not run a service');
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await headline.click();
+  await settle();
+  assert.deepEqual(await calls(), [turnOn], 'text remains a tap target');
+  await headline.dblclick();
+  await settle();
+  assert.deepEqual(await calls(), [turnOn, turnOff], 'text supports one double tap');
 });
 
 console.log('Offline Chromium card action checks passed');

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { combinedConfig, mountCard, sampleHass, withCardBrowser } from './helpers.mjs';
+import { combinedConfig, mountCard, sampleHass, tag, withCardBrowser } from './helpers.mjs';
 
 const { type, entity, news_entity, notices_entity } = combinedConfig;
 const vmaOnly = { type, entity };
@@ -74,7 +74,94 @@ async function assertEnvironment(card, feed, message = feed) {
   assert.equal((await card.locator('.message-kind strong').first().textContent()).trim(), labels[message]);
 }
 
+async function checkSourceFields(page) {
+  const hass = sampleHass();
+  const config = {
+    type, entity: 'sensor.custom_a', news_entity: 'sensor.custom_b', notices_entity: 'sensor.custom_c',
+  };
+  for (const field of ['entity', 'news_entity', 'notices_entity']) {
+    const old = combinedConfig[field];
+    const id = config[field];
+    hass.states[id] = { ...hass.states[old], entity_id: id };
+    delete hass.states[old];
+  }
+  const registered = {
+    ...hass,
+    entities: {
+      [config.entity]: { platform: 'krisinformation' }, // The VMA count sensor exposes alerts, no translation key.
+      [config.news_entity]: { platform: 'krisinformation', translation_key: 'news' },
+      [config.notices_entity]: { platform: 'krisinformation', translation_key: 'notices' },
+    },
+  };
+  const headlines = { vma: 'Fictional drill', news: 'Exercise timetable', notices: 'Training venue' };
+  const verify = async (card, expected, wrong, label) => {
+    assert.equal(await card.locator('.alert').count(), Object.keys(expected).length);
+    for (const [source, headline] of Object.entries(expected)) {
+      await assertStatus(card, source, 'available');
+      assert.deepEqual(await card.locator(`.alert.source-${source} .headline`).allTextContents(), [headline]);
+    }
+    for (const source of wrong) {
+      await assertStatus(card, source, 'wrong_sensor');
+      assert.ok((await status(card, source).innerText()).includes(label), source);
+      assert.equal(await card.locator(`.alert.source-${source}`).count(), 0);
+    }
+  };
+  const legacy = { ...hass, entities: {
+    [config.news_entity]: { platform: 'krisinformation' },
+    [config.notices_entity]: { platform: 'template', translation_key: 'news' },
+  } };
+  for (const current of [hass, legacy, registered]) {
+    await verify(await mountCard(page, config, current), headlines, []);
+  }
+
+  const both = (id) => ({ type, news_entity: id, notices_entity: id });
+  const repeated = both(config.notices_entity);
+  const late = await mountCard(page, repeated, hass);
+  await verify(late, { news: headlines.notices }, ['notices'], 'Wrong sensor');
+  // Only the registry changed. The actual notices sensor now takes precedence.
+  await late.evaluate(async (card, entities) => {
+    card.hass = { ...card.hass, entities };
+    await card.updateComplete;
+  }, registered.entities);
+  await verify(late, { notices: headlines.notices }, ['news'], 'Wrong sensor');
+
+  const swapped = { ...config, news_entity: config.notices_entity, notices_entity: config.news_entity };
+  for (const [language, label] of [['en', 'Wrong sensor'], ['sv-SE', 'Fel sensor']]) {
+    const current = { ...registered, language };
+    for (const [saved, expected, wrong] of [
+      [swapped, { vma: headlines.vma }, ['news', 'notices']],
+      [{ type, entity: config.news_entity, notices_entity: config.entity }, {}, ['vma', 'notices']],
+      [both(config.news_entity), { news: headlines.news }, ['notices']],
+      [repeated, { notices: headlines.notices }, ['news']],
+    ]) {
+      await verify(await mountCard(page, saved, current), expected, wrong, label);
+      const original = await page.evaluate(async ({ tag, saved, current }) => {
+        const editor = await customElements.get(tag).getConfigElement();
+        editor.setConfig(saved);
+        editor.hass = current;
+        document.body.replaceChildren(editor);
+        await editor.updateComplete;
+        return saved;
+      }, { tag, saved, current });
+      assert.deepEqual(original, saved, 'warning must not rewrite the saved sensors');
+      const editor = page.locator(`${tag}-editor`);
+      const warning = editor.locator('[role="alert"]');
+      assert.ok(await warning.first().isVisible());
+      assert.ok((await warning.first().innerText()).includes(label));
+      await editor.evaluate(async (element, corrected) => {
+        const form = element.shadowRoot.querySelector('ha-form');
+        form.dispatchEvent(new CustomEvent('value-changed', {
+          detail: { value: { ...form.data, ...corrected } },
+        }));
+        await element.updateComplete;
+      }, config);
+      assert.equal(await warning.count(), 0, 'correcting the source selection clears the warning');
+    }
+  }
+}
+
 await withCardBrowser(async (page) => {
+  await checkSourceFields(page);
   const empty = sampleHass();
   empty.states[entity].state = '0';
   empty.states[entity].attributes.alerts = [];

@@ -2,9 +2,11 @@ import { LitElement, html } from 'lit';
 import { normalizeCapAlerts, normalizeContentItems } from './normalize.js';
 import { performAction } from './actions.js';
 import { RowGestures } from './gestures.js';
-import { HealthReader, sensorEnvironment, sourceId, sourceStatus } from './status.js';
+import { HealthReader, sensorEnvironment, sourceId, sourceStatus, wrongSensor } from './status.js';
 import { migrateConfig, selectEntities } from './config.js';
 import { styles } from './styles.js';
+
+const separateControl = (event) => event.target.closest('a, button:not(.row-action)');
 
 export class KrisinformationAlertCard extends LitElement {
   static properties = {
@@ -85,6 +87,7 @@ export class KrisinformationAlertCard extends LitElement {
   }
 
   _status(source) {
+    if (wrongSensor(this.hass, this.config, source)) return 'wrong_sensor';
     return sourceStatus(this.hass?.states?.[sourceId(this.config, source)], source);
   }
 
@@ -263,8 +266,8 @@ export class KrisinformationAlertCard extends LitElement {
   _sourceStatus(source) {
     const status = this._status(source);
     const t = (key) => this._t(key);
-    const success = this._health?.[sourceId(this.config, source)]?.last_success_at;
-    const env = source === 'vma' ? this._environment(source) : null;
+    const success = status === 'wrong_sensor' ? null : this._health?.[sourceId(this.config, source)]?.last_success_at;
+    const env = source === 'vma' && status !== 'wrong_sensor' ? this._environment(source) : null;
     return html`
       <div class="source-status" data-source=${source} data-status=${status}>
         <strong>${t(source)}</strong>
@@ -422,16 +425,19 @@ export class KrisinformationAlertCard extends LitElement {
     return html`
       <div
         class="alert ${sevClass} source-${sourceType} ${sevBgClass} ${isCompact ? 'compact' : ''}"
+        data-row=${key}
+        @pointerdown=${(e) => { if (!separateControl(e)) this._gestures.start(e, key); }}
+        @pointermove=${(e) => this._gestures.move(e)}
+        @pointercancel=${(e) => this._gestures.cancel(e)}
+        @pointerleave=${(e) => this._gestures.cancel(e)}
+        @lostpointercapture=${(e) => this._gestures.cancel(e)}
+        @pointerup=${(e) => {
+          if (separateControl(e)) this._gestures.cancel(e);
+          else this._gestures.finish(e, key, (kind) => this._activate(kind, item));
+        }}
       >
         <button type="button" class="row-action"
           aria-label=${headline || description || t(sourceType)}
-          data-row=${key}
-          @pointerdown=${(e) => this._gestures.start(e, key)}
-          @pointermove=${(e) => this._gestures.move(e)}
-          @pointercancel=${(e) => this._gestures.cancel(e)}
-          @pointerleave=${(e) => this._gestures.cancel(e)}
-          @lostpointercapture=${(e) => this._gestures.cancel(e)}
-          @pointerup=${(e) => this._gestures.finish(e, key, (kind) => this._activate(kind, item))}
           @keydown=${(e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); }}
           @click=${(e) => { if (e.detail === 0 && !e.pointerType) this._activate('tap', item); }}
         ></button>
@@ -645,6 +651,7 @@ export class KrisinformationAlertCard extends LitElement {
     const lang = (this.hass?.language || this.hass?.locale?.language || 'en').toLowerCase();
     const dict = {
       en: {
+        wrong_sensor: 'Wrong sensor. Check card settings.',
         confirm_action: 'Run action',
         action_failed: 'Action failed. Check the action, target, confirmation settings and your permissions.',
         no_alerts: 'No matching active alerts',
@@ -674,6 +681,7 @@ export class KrisinformationAlertCard extends LitElement {
         unknown: 'Unknown',
       },
       sv: {
+        wrong_sensor: 'Fel sensor. Kontrollera kortets inställningar.',
         confirm_action: 'Kör åtgärden',
         action_failed: 'Åtgärden misslyckades. Kontrollera åtgärd, mål, bekräftelse och behörigheter.',
         no_alerts: 'Inga aktiva VMA i urvalet',

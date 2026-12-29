@@ -1,3 +1,9 @@
+function selectingText(node) {
+  const selection = node.getRootNode().getSelection?.() ?? window.getSelection();
+  return selection && !selection.isCollapsed &&
+    (node.contains(selection.anchorNode) || node.contains(selection.focusNode));
+}
+
 // Pointer state belongs to one row and one pointer. Native button clicks with
 // zero detail cover keyboard and assistive activation without replaying taps.
 export class RowGestures {
@@ -28,7 +34,9 @@ export class RowGestures {
 
   move(event) {
     const press = this.#active.get(event.pointerId);
-    if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) {
+    if (!press) return;
+    const distance = Math.hypot(event.clientX - press.x, event.clientY - press.y);
+    if (distance > 10 || (distance > 1 && selectingText(press.node))) {
       this.cancel(event);
     }
   }
@@ -40,6 +48,7 @@ export class RowGestures {
     const node = event.currentTarget;
     if (event.button !== 0 || !press || press.node !== node || press.key !== key) return;
     if (performance.now() - press.time >= 500) {
+      if (selectingText(node)) return;
       fire('hold');
     } else if (press.double) {
       fire('double_tap');

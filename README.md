@@ -135,6 +135,8 @@ Grouping applies to the selected rows. Source groups appear in the order **VMA, 
 
 Each configured source has a status. An empty VMA feed means no active alerts matched the integration settings. A missing sensor, unavailable feed, unknown state, invalid data and a card filter with no matches have separate messages. Other working feeds remain visible. If the editor cannot identify one installation unambiguously, select the sensors yourself.
 
+If you see **Wrong sensor**, check that each sensor belongs to the selected source. Selecting the same sensor for both news and notices displays it once. When Home Assistant omits source metadata, the first content field takes precedence. Correct the fields in the card editor. The card leaves your saved settings intact.
+
 The VMA label distinguishes the test feed, live feed and an unknown environment. An exercise also has its own label. With details enabled, instructions stay visible when the row is collapsed. If there are no separate instructions the card displays the message. Times follow the Home Assistant profile and its selected time zone.
 
 **Last successful check** shows when the integration last fetched that source successfully. Item times describe the messages themselves. While the dashboard is open and visible, the card asks Home Assistant for in-memory timestamps about once per minute. This does not refresh the remote feeds or write to Recorder. Only readable, registered Krisinformation sensors qualify. If timestamps are unavailable, including with an older integration, the card still works from sensor states.
@@ -158,6 +160,8 @@ Consecutive items have a consistent 8-pixel gap, including items inside the same
 ### Card actions and links
 
 Tap a row or use Enter or Space to open the corresponding entity. The visual editor can also configure navigation, a URL, an action or no action. A hold requires a configured hold action. A double tap on one row uses its double-tap action or one tap if unset. Expanding details and following links are separate controls.
+
+You can drag across text to copy it without triggering the row action. Rows wrap to fit the card, including narrow columns on a wide dashboard.
 
 For a dashboard popup, use `action: navigate` with a quoted fragment such as `navigation_path: "#vma-popup"`. This keeps the current dashboard path and query. The second press of a double tap must start within 250 ms of the first release. A press lasting at least 500 ms counts as a hold.
 
