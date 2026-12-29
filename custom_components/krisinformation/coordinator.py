@@ -147,7 +147,7 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
         county_code = county_code_for_location(location)
         self.health.attempt()
         try:
-            items = await self._client.async_get_news(
+            snapshot = await self._client.async_get_news_snapshot(
                 language=_entry_option(self._entry, CONF_LANGUAGE, LANGUAGE_DEFAULT),
                 county_codes=(county_code,) if county_code else None,
                 all_counties=county_code is None,
@@ -159,7 +159,7 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
         self._entry_guard.ensure_current(self)
         filtered = (
             item
-            for item in items
+            for item in snapshot.items
             if content_matches_geography(
                 item.areas,
                 location,
@@ -177,7 +177,7 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
                 "news",
                 filtered_items,
                 scope=_content_scope(self._entry, "news"),
-                unfiltered_ids=frozenset(item.identifier for item in items),
+                unfiltered_ids=snapshot.unfiltered_ids,
             )
         self._entry_guard.ensure_current(self)
         self.retry.success()

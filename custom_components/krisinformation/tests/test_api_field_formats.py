@@ -415,6 +415,35 @@ async def test_news_test_flags_are_checked_locally(
     assert all(item.is_test is expected[item.identifier] for item in items)
 
 
+async def test_news_snapshot_identities_belong_to_one_valid_response(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Keep only observation IDs for tests, with no cross-request state."""
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+    public = {"Identifier": "public"}
+    exercise = {"Identifier": "exercise", "IsTest": True, "Headline": "Test message"}
+    aioclient_mock.get(KRISINFORMATION_NEWS_URL, json=[public, exercise, exercise])
+    snapshot = await client.async_get_news_snapshot(language="sv-SE")
+    assert snapshot.unfiltered_ids == frozenset({"public", "exercise"})
+    assert [item.identifier for item in snapshot.items] == ["public"]
+    assert "Test message" not in repr(snapshot)
+    assert aioclient_mock.call_count == 1
+    assert aioclient_mock.mock_calls[0][1].query["includeTest"] == "false"
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(
+        KRISINFORMATION_NEWS_URL, json=[public, {**public, "IsTest": True}]
+    )
+    with pytest.raises(KrisinformationApiResponseError):
+        await client.async_get_news_snapshot(language="sv-SE")
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(KRISINFORMATION_NEWS_URL, json=[])
+    empty = await client.async_get_news_snapshot(language="sv-SE")
+    assert not empty.items and not empty.unfiltered_ids
+    assert snapshot.unfiltered_ids == frozenset({"public", "exercise"})
+
+
 @pytest.mark.parametrize("field", ["IsTest", "isTest"])
 @pytest.mark.parametrize("value", [None, 0, {}, "unknown"])
 async def test_malformed_test_flag_rejects_news(

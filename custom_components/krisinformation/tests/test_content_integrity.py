@@ -33,6 +33,8 @@ from custom_components.krisinformation.const import (
 )
 from custom_components.krisinformation.helpers import news_unique_id, notices_unique_id
 
+from .conftest import load_fixture
+
 _NEWS_EVENTS = (EVENT_NEW_NEWS, EVENT_UPDATED_NEWS, EVENT_REMOVED_NEWS)
 _NOTICE_EVENTS = (EVENT_NEW_NOTICE, EVENT_UPDATED_NOTICE, EVENT_REMOVED_NOTICE)
 
@@ -157,6 +159,82 @@ async def test_unrequested_test_news_never_reach_automations(
             "news-newer",
             "news-older",
         ]
+
+
+@pytest.mark.parametrize("camelcase", [False, True], ids=["legacy", "camelcase"])
+@pytest.mark.parametrize(
+    "fallback", [False, True], ids=["identifier", "content-id-zero"]
+)
+async def test_public_news_replaced_by_test_then_republished(
+    poll, content_events: list[Event], camelcase: bool, fallback: bool
+) -> None:
+    """Distinguish a hidden test revision from an ID absent from the source."""
+    private = "Private exercise instructions"
+    if camelcase:
+        article = load_fixture("krisinformation_news_camelcase.json")[0]
+        if fallback:
+            del article["identifier"]
+            article["contentId"] = 0
+        exercise = {
+            **article,
+            "isTest": "true",
+            "headline": private,
+            "bodyText": private,
+        }
+        other_test = {**exercise, "identifier": "another-test", "contentId": 999}
+    else:
+        article = load_fixture("krisinformation_news.json")[0]
+        if fallback:
+            del article["Identifier"]
+            article["ContentId"] = 0
+        exercise = {**article, "IsTest": True, "Headline": private, "BodyText": private}
+        other_test = {**exercise, "Identifier": "another-test", "ContentId": 999}
+
+    state, baseline = await poll("news", [article])
+    identifier = (
+        "0" if fallback else article["identifier" if camelcase else "Identifier"]
+    )
+    assert state.state == "1"
+    assert state.attributes["latest"]["identifier"] == identifier
+    revision = baseline[identifier]
+    assert not content_events
+
+    for _ in range(2):
+        state, saved = await poll("news", [exercise])
+        assert state.state == "0"
+        assert state.attributes["items"] == [] and state.attributes["latest"] is None
+        assert saved == {}
+        (removed,) = content_events
+        assert removed.event_type == EVENT_REMOVED_NEWS
+        assert removed.data["identifier"] == identifier
+        assert removed.data["reason"] == "filtered_out"
+        assert removed.data["confirmed"] is False
+        assert removed.data["revision"] == revision
+        assert private not in str((state.attributes, removed.data))
+
+    for _ in range(2):
+        state, saved = await poll("news", [article])
+        assert state.state == "1"
+        assert saved == {identifier: revision}
+        _, restored = content_events
+        assert restored.event_type == EVENT_NEW_NEWS
+        assert restored.data["identifier"] == identifier
+        assert restored.data["confirmed"] is True
+        assert restored.data["is_test"] is False
+        assert restored.data["headline"] == state.attributes["latest"]["headline"]
+        assert private not in str((state.attributes, restored.data))
+
+    # An unrelated test article does not make the missing public ID filtered.
+    for items in ([other_test], []):
+        state, saved = await poll("news", items)
+        assert state.state == "0" and saved == {}
+        _, _, missing = content_events
+        assert missing.event_type == EVENT_REMOVED_NEWS
+        assert missing.data["identifier"] == identifier
+        assert missing.data["reason"] == "not_in_feed"
+        assert missing.data["confirmed"] is False
+        assert missing.data["revision"] == revision
+        assert private not in str((state.attributes, missing.data))
 
 
 @pytest.mark.parametrize(
