@@ -4,11 +4,11 @@ on:
   release:
     types: [published]
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   sync:
     if: ${{ github.event.release.prerelease == true && github.event.release.target_commitish == 'beta' }}
-    uses: nicxe/.github/.github/workflows/reusable-sync-beta-to-dev.yml@main
-    secrets: inherit
+    permissions:
+      contents: write
+    uses: ./.github/workflows/sync-branches.yml
