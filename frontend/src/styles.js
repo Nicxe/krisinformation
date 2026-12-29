@@ -189,7 +189,34 @@ export const styles = css`
     flex-wrap: wrap;
     gap: 8px 12px;
   }
-  .details { margin-top: 6px; }
+  .row-action {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    cursor: pointer;
+    border-radius: inherit;
+    border: 0;
+    background: transparent;
+    touch-action: manipulation;
+  }
+  .details-toggle, .source-link {
+    position: relative;
+    z-index: 2;
+  }
+  .row-action:focus-visible, .details-toggle:focus-visible, .source-link:focus-visible {
+    outline: 2px solid var(--primary-color, currentColor);
+    outline-offset: 2px;
+  }
+  .details-toggle {
+    background: transparent;
+    border: none;
+    padding: 4px;
+    font: inherit;
+  }
+  .action-error { color: var(--error-color, currentColor); padding: 8px; }
+  .details { margin-top: 6px; overflow-wrap: anywhere; }
+  .details-text { white-space: pre-line; }
+  .source-link { display: block; width: fit-content; color: var(--primary-color); padding-block: 4px; }
   .details-toggle {
     color: var(--primary-color);
     cursor: pointer;

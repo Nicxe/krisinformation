@@ -158,7 +158,11 @@ else process.env.TZ = originalZone;
 
 assert.deepEqual(combined.map((item) => item.source_type), ['vma', 'news', 'notices']);
 assert.equal(combined[1].area, 'Västra Götalands län');
-assert.match(combined[1].details, /\[Read more\]\(https:\/\/example.com\/source\)/);
+assert.equal(combined[1].details, 'News body');
+assert.deepEqual(combined[1].links, [
+  { text: 'Read more', url: 'https://example.com/source' },
+  { text: 'https://example.com/news', url: 'https://example.com/news' },
+]);
 assert.equal(combined[2]._source_icon, 'mdi:bullhorn-outline');
 assert.deepEqual(card._visibleAlerts().map((item) => item.identifier), [
   'news-1',

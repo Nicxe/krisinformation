@@ -150,7 +150,9 @@ export class KrisinformationAlertCardEditor extends LitElement {
       { name: 'collapse_details', selector: { boolean: {} } },
     ];
     const schemaActions = ['tap_action', 'double_tap_action', 'hold_action']
-      .map((name) => ({ name, selector: { ui_action: {} } }));
+      .map((name) => ({ name, selector: { ui_action: {
+        actions: ['none', 'more-info', 'navigate', 'url', 'perform-action'],
+      } } }));
 
     const data = {
       entity: this._config.entity || '',

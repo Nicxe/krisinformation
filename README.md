@@ -135,6 +135,26 @@ These screenshots use fictional data. The first shows all three sources with det
 
 Consecutive items have a consistent 8-pixel gap, including items inside the same group. Advanced themes or card styling can override this through the `--kris-alert-item-gap` CSS variable.
 
+### Card actions and links
+
+Tap a row or use Enter or Space to open the corresponding entity. The visual editor can also configure navigation, a URL, an action or no action. A hold requires a configured hold action. A double tap on one row uses its double-tap action or one tap if unset. Expanding details and following links are separate controls.
+
+For service actions use `perform-action`, `perform_action`, `data` and `target`. Older `call-service`, `service` and `service_data` configurations remain supported. Specify a single, unambiguous destination. For a service that requires a target, omitting it or combining conflicting destinations blocks the call. For a service without a target, Home Assistant must provide its service description.
+
+```yaml
+tap_action:
+  action: more-info
+hold_action:
+  action: perform-action
+  perform_action: light.turn_on
+  target:
+    entity_id: light.hall
+  confirmation:
+    text: Turn on the hall light?
+```
+
+The card uses a browser confirmation for `true` or a configuration with text, title and optional user exemptions. Unsupported confirmation fields such as custom button labels prevent execution. If an action fails, check your permissions and the saved action. News and alerts appear as plain text with separate HTTPS links. The notification example uses the fixed official site.
+
 ### Card installation and recovery
 
 Sensor setup continues if the card cannot be installed. For a missing card, check the Home Assistant logs, the bundled file and write access to `config/www`. The directory serves public files. Keep private information out of it. If a custom file already uses this name, back it up and move it before retrying. Restart Home Assistant after fixing file access.
@@ -269,13 +289,14 @@ triggers:
 actions:
   - action: notify.mobile_app_your_phone
     data:
-      title: "{{ trigger.event.data.headline }}"
+      title: "{{ trigger.event.data.headline | default('Krisinformation.se', true) }}"
       message: >-
         {{ trigger.event.data.preamble
            or trigger.event.data.push_message
-           or trigger.event.data.body_text }}
+           or trigger.event.data.body_text
+           or 'Read the news on Krisinformation.se' }}
       data:
-        url: "{{ trigger.event.data.web_url }}"
+        url: "https://www.krisinformation.se/"
 ```
 
 ## Testing
