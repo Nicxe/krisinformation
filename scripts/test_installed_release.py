@@ -1,5 +1,6 @@
 """Exercise an extracted release in an isolated configuration directory."""
 
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -11,16 +12,28 @@ from homeassistant.components.lovelace import LovelaceData
 from homeassistant.components.lovelace.const import LOVELACE_DATA, MODE_STORAGE
 from homeassistant.components.lovelace.dashboard import LovelaceStorage
 from homeassistant.components.lovelace.resources import ResourceStorageCollection
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntries, ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.storage import Store
 from pytest_homeassistant.common import MockConfigEntry, flush_store
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 DOMAIN = "krisinformation"
 PHASE = os.environ.get("RELEASE_TEST_PHASE")
 ROOT = Path.cwd()
-CUSTOM_ID = "sensor.local_warnings"
+BASELINE = ROOT / "baseline.json"
+PREVIOUS_RELEASE = PHASE in ("previous", "rollback")
+VMA_URLS = {
+    "production": "https://vmaapi.sr.se/api/v3/alerts",
+    "test": "https://vmaapi.sr.se/testapi/v3/alerts",
+}
+NEWS = "https://api.krisinformation.se/v3/news"
+NOTICES = "https://api.krisinformation.se/v3/notices"
+CUSTOM_IDS = {"production": "sensor.local_warnings", "test": "sensor.exercise_warnings"}
+TITLES = {"production": "Mitt område", "test": "Övning"}
+DATA = {"name": "Krisinformation", "municipality": "Hela Sverige"}
 pytestmark = pytest.mark.skipif(not PHASE, reason="Use test_installed_release.sh")
 
 
@@ -35,12 +48,78 @@ def hass_storage() -> None:
     """Override the plugin's in-memory storage so a new process can restore it."""
 
 
-def _identities(hass: HomeAssistant, entry_id: str) -> dict:
+def _options(environment: str) -> dict:
+    return {
+        "api_environment": environment,
+        "include_news": True,
+        "include_notices": True,
+        "max_items": 3 if environment == "production" else 4,
+        "news_days": 5,
+    }
+
+
+def _identities(hass: HomeAssistant, entries: list[ConfigEntry]) -> dict:
+    """Track every entity and its device across processes, including custom names."""
     entities = er.async_get(hass)
     return {
-        row.unique_id: (row.id, row.entity_id, row.device_id, row.name)
-        for row in er.async_entries_for_config_entry(entities, entry_id)
+        entry.entry_id: {
+            row.unique_id: [row.id, row.entity_id, row.device_id, row.name]
+            for row in er.async_entries_for_config_entry(entities, entry.entry_id)
+        }
+        for entry in entries
     }
+
+
+async def _history(hass: HomeAssistant, entry: ConfigEntry, *, legacy: bool) -> dict:
+    history = await Store(
+        hass, 1, f"{DOMAIN}.{entry.entry_id}.content_events"
+    ).async_load()
+    assert history and set(history) == {"news", "notices"}
+    for source, identifier in (("news", "release-test"), ("notices", "release-notice")):
+        snapshot = history[source]
+        assert snapshot.get("version") == (None if legacy else 2)
+        assert snapshot["scope"]
+        assert set(snapshot["items"]) == {identifier}
+        assert len(snapshot["items"][identifier]) == 64
+    return history
+
+
+def _check_reminder(hass: HomeAssistant, entry: ConfigEntry, *, migrated: bool) -> None:
+    reminder = ir.async_get(hass).async_get_issue(
+        DOMAIN, f"test_event_migration_{entry.entry_id}"
+    )
+    if migrated and entry.options["api_environment"] == "test":
+        assert reminder and reminder.config_entry_id == entry.entry_id
+        assert reminder.is_persistent and not reminder.translation_placeholders
+    else:
+        assert reminder is None
+
+
+def _check_entry(hass: HomeAssistant, entry: ConfigEntry, saved: dict) -> None:
+    environment = entry.options["api_environment"]
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.title == TITLES[environment]
+    assert entry.data == DATA and entry.options == _options(environment)
+    assert (entry.version, entry.minor_version) == (5, 1 if PREVIOUS_RELEASE else 2)
+    _check_reminder(hass, entry, migrated=PHASE in ("upgrade", "restart"))
+    assert len(saved) == 4
+    for suffix, value in (
+        ("vma_count", "0"),
+        ("vma_active", "off"),
+        ("news", "1"),
+        ("notices", "1"),
+    ):
+        _, entity_id, device_id, name = saved[f"{DOMAIN}_{entry.entry_id}_{suffix}"]
+        assert hass.states.is_state(entity_id, value)
+        if PHASE != "clean" and suffix == "vma_count":
+            assert (entity_id, name) == (
+                CUSTOM_IDS[environment],
+                f"Mina varningar {entry.title}",
+            )
+            assert (
+                dr.async_get(hass).async_get(device_id).name_by_user
+                == f"Min radio {entry.title}"
+            )
 
 
 @pytest.mark.parametrize("load_registries", [False])
@@ -50,19 +129,22 @@ async def test_installed_release(
     enable_custom_integrations: None,
 ) -> None:
     """Boot with real HA stores instead of the plugin's non-persistent registries."""
+    # The fixture marks its empty entry manager as initialized. Start with a
+    # fresh manager like Core, so repairs wait for linked entries to load.
+    hass.config_entries = ConfigEntries(hass, {})
     assert await bootstrap.async_load_base_functionality(hass)
+    for url in VMA_URLS.values():
+        aioclient_mock.get(
+            url, json={"timestamp": "2026-12-01T10:05:00Z", "alerts": []}
+        )
     aioclient_mock.get(
-        "https://vmaapi.sr.se/api/v3/alerts",
-        json={"timestamp": "2026-12-01T10:05:00Z", "alerts": []},
+        NEWS, json=[{"identifier": "release-test", "headline": "Fictional drill"}]
     )
-    aioclient_mock.get(
-        "https://api.krisinformation.se/v3/news",
-        json=[{"identifier": "release-test", "headline": "Fictional drill"}],
-    )
-    aioclient_mock.get("https://api.krisinformation.se/v3/notices", json=[])
+    aioclient_mock.get(NOTICES, json=[{"Id": "release-notice", "Headline": "Fixture"}])
     events = []
     for reason in ("new", "updated", "removed"):
-        hass.bus.async_listen(f"{DOMAIN}_{reason}_news", events.append)
+        for source in ("news", "notice"):
+            hass.bus.async_listen(f"{DOMAIN}_{reason}_{source}", events.append)
 
     dashboard = LovelaceStorage(hass, None)
     resources = ResourceStorageCollection(hass, dashboard)
@@ -72,91 +154,120 @@ async def test_installed_release(
         resources=resources,
         yaml_dashboards={},
     )
-    saved_card = {
-        "type": "custom:krisinformation-alert-card",
-        "entity": CUSTOM_ID,
-        "show_areas": False,
-        "max_items": 2,
-        "tap_action": {"action": "more-info"},
-    }
-    config = {"views": [{"title": "Mina larm", "cards": [saved_card]}]}
-    if PHASE in ("upgrade", "rollback"):
-        assert await dashboard.async_load(False) == config
-        await resources.async_get_info()
-        (old_module,) = resources.async_items()
-        assert "?v=2.6.0-" in old_module["url"]
-        old_id = old_module["id"]
-
-    manager = hass.config_entries
-    entities = er.async_get(hass)
-    devices = dr.async_get(hass)
-    if PHASE in ("clean", "previous"):
-        assert not manager.async_entries(DOMAIN)
-        entry = MockConfigEntry(
-            domain=DOMAIN,
-            title="Mitt område",
-            data={"name": "Krisinformation", "municipality": "Hela Sverige"},
-            options={"include_news": True, "include_notices": True, "max_items": 3},
-            version=5,
-            minor_version=2 if PHASE == "clean" else 1,
-        )
-        await manager.async_add(entry)
-    else:
-        (entry,) = manager.async_entries(DOMAIN)
-        assert (entry.version, entry.minor_version) == (5, 1)
-        saved = _identities(hass, entry.entry_id)
-        assert len(saved) == 4
-        assert await manager.async_setup(entry.entry_id)
-
-    await hass.async_block_till_done()
-    assert entry.state is ConfigEntryState.LOADED
+    cards = [
+        {
+            "type": "custom:krisinformation-alert-card",
+            "entity": entity_id,
+            "show_areas": False,
+            "max_items": 2,
+            "tap_action": {"action": "more-info"},
+        }
+        for entity_id in CUSTOM_IDS.values()
+    ]
+    config = {"views": [{"title": "Mina larm", "cards": cards}]}
     installed = ROOT / "custom_components" / DOMAIN / "__init__.py"
-    assert Path(sys.modules[f"custom_components.{DOMAIN}"].__file__) == installed
-    assert entry.title == "Mitt område" and entry.options["max_items"] == 3
-    expected_minor = 2 if PHASE in ("clean", "upgrade") else 1
-    assert (entry.version, entry.minor_version) == (5, expected_minor)
-    assert aioclient_mock.call_count == 3
-
-    if PHASE == "previous":
-        uid = f"{DOMAIN}_{entry.entry_id}_vma_count"
-        original_id = entities.async_get_entity_id("sensor", DOMAIN, uid)
-        renamed = entities.async_update_entity(
-            original_id, new_entity_id=CUSTOM_ID, name="Mina varningar"
-        )
-        devices.async_update_device(renamed.device_id, name_by_user="Min radio")
-        await dashboard.async_save(config)
-        await hass.async_block_till_done()
-    if PHASE in ("clean", "previous"):
-        saved = _identities(hass, entry.entry_id)
-    assert _identities(hass, entry.entry_id) == saved
-    assert await manager.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
-    assert _identities(hass, entry.entry_id) == saved
-    assert len(saved) == 4
-    assert aioclient_mock.call_count == 6
-    assert not events, "Unchanged news must not replay during migration or reload"
-    for suffix, value in (
-        ("vma_count", "0"),
-        ("vma_active", "off"),
-        ("news", "1"),
-        ("notices", "0"),
-    ):
-        _, entity_id, device_id, name = saved[f"{DOMAIN}_{entry.entry_id}_{suffix}"]
-        assert hass.states.is_state(entity_id, value)
-        if PHASE != "clean" and suffix == "vma_count":
-            assert (entity_id, name) == (CUSTOM_ID, "Mina varningar")
-            assert devices.async_get(device_id).name_by_user == "Min radio"
-    (module,) = resources.async_items()
     manifest = installed.with_name("manifest.json")
     version = json.loads(await hass.async_add_executor_job(manifest.read_bytes))[
         "version"
     ]
-    assert module["type"] == "module"
-    assert module["url"].startswith(
-        f"/local/krisinformation-alert-card.js?v={version}-"
-    )
-    if PHASE in ("upgrade", "rollback"):
-        assert module["id"] == old_id
-        assert await LovelaceStorage(hass, None).async_load(False) == config
+    manager = hass.config_entries
+    restored = PHASE in ("upgrade", "restart", "rollback")
+    previous_history = {}
+    if restored:
+        baseline = json.loads(await hass.async_add_executor_job(BASELINE.read_bytes))
+        saved = baseline["identities"]
+        assert await dashboard.async_load(False) == config
+        await resources.async_get_info()
+        (old_module,) = resources.async_items()
+        old_version = version if PHASE == "restart" else "2.6.0"
+        assert f"?v={old_version}-" in old_module["url"]
+        assert old_module["id"] == baseline["module_id"]
+        entries = manager.async_entries(DOMAIN)
+        assert _identities(hass, entries) == saved
+        restarted = PHASE == "restart"
+        for entry in entries:
+            assert (entry.version, entry.minor_version) == (5, 2 if restarted else 1)
+            _check_reminder(hass, entry, migrated=restarted)
+            previous_history[entry.entry_id] = await _history(
+                hass, entry, legacy=not restarted
+            )
+        for entry in entries:
+            if entry.state is ConfigEntryState.NOT_LOADED:
+                assert await manager.async_setup(entry.entry_id)
+    else:
+        assert not manager.async_entries(DOMAIN)
+        for environment, title in TITLES.items():
+            entry = MockConfigEntry(
+                domain=DOMAIN,
+                title=title,
+                data=DATA.copy(),
+                options=_options(environment),
+                version=5,
+                minor_version=2 if PHASE == "clean" else 1,
+            )
+            await manager.async_add(entry)
+        entries = manager.async_entries(DOMAIN)
+    await hass.async_block_till_done()
+    assert Path(sys.modules[f"custom_components.{DOMAIN}"].__file__) == installed
+    assert len(entries) == 2
+    assert {entry.options["api_environment"] for entry in entries} == TITLES.keys()
+
+    if PHASE == "previous":
+        entities = er.async_get(hass)
+        for entry in entries:
+            uid = f"{DOMAIN}_{entry.entry_id}_vma_count"
+            original_id = entities.async_get_entity_id("sensor", DOMAIN, uid)
+            renamed = entities.async_update_entity(
+                original_id,
+                new_entity_id=CUSTOM_IDS[entry.options["api_environment"]],
+                name=f"Mina varningar {entry.title}",
+            )
+            dr.async_get(hass).async_update_device(
+                renamed.device_id, name_by_user=f"Min radio {entry.title}"
+            )
+        await dashboard.async_save(config)
+        await hass.async_block_till_done()
+    if not restored:
+        saved = _identities(hass, entries)
+
+    for cycle in (1, 2):
+        if cycle == 2:
+            for entry in entries:
+                assert await manager.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+        assert _identities(hass, entries) == saved
+        assert Counter(
+            str(call[1].with_query(None)) for call in aioclient_mock.mock_calls
+        ) == {
+            **{url: cycle for url in VMA_URLS.values()},
+            NEWS: 2 * cycle,
+            NOTICES: 2 * cycle,
+        }
+        assert not events, (
+            "Unchanged content must not replay during migration or reload"
+        )
+        for entry in entries:
+            _check_entry(hass, entry, saved[entry.entry_id])
+            history = await _history(hass, entry, legacy=PREVIOUS_RELEASE)
+            if entry.entry_id in previous_history:
+                before = previous_history[entry.entry_id]
+                for source in history:
+                    assert history[source]["scope"] == before[source]["scope"]
+                if PHASE != "upgrade" or cycle == 2:
+                    assert history == before
+            previous_history[entry.entry_id] = history
+        (module,) = resources.async_items()
+        assert module["type"] == "module"
+        assert module["url"].startswith(
+            f"/local/krisinformation-alert-card.js?v={version}-"
+        )
+        if restored:
+            assert module["id"] == baseline["module_id"]
+            assert await LovelaceStorage(hass, None).async_load(False) == config
+
+    if PHASE == "previous":
+        baseline = {"identities": saved, "module_id": module["id"]}
+        await hass.async_add_executor_job(BASELINE.write_text, json.dumps(baseline))
     await flush_store(resources.store)
-    assert await manager.async_unload(entry.entry_id)
+    for entry in entries:
+        assert await manager.async_unload(entry.entry_id)

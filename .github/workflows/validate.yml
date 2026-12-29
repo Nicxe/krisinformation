@@ -89,6 +89,8 @@ jobs:
         run: |
           npm ci --prefix frontend --ignore-scripts --no-audit
           npm --prefix frontend run check
+          node frontend/build.mjs --check
+          (cd "$RUNNER_TEMP" && node "$GITHUB_WORKSPACE/frontend/build.mjs" --check)
 
       - name: Test the card and editor offline
         run: |

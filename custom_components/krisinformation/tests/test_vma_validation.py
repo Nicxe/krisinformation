@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
+from datetime import datetime, timedelta
 
 import pytest
 from homeassistant.helpers import entity_registry as er
@@ -10,7 +12,7 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.krisinformation.const import DOMAIN
 
-from .cap import CAP_EVENTS, CAP_TIME, VmaFeed, snapshot
+from .cap import CAP_EVENTS, CAP_TIME, VmaFeed, followup, snapshot
 
 
 def _assert_states(feed: VmaFeed, count: str, active: str) -> None:
@@ -257,3 +259,82 @@ async def test_future_snapshot_cannot_advance_clock_past_now(
         _assert_states(feed, "1", "on")
         assert feed.coordinator.data["alerts"] == previous
         assert not feed.events
+
+
+async def test_two_days_of_vma_transitions(
+    observed_feed: VmaFeed, cap_alert: dict, freezer
+) -> None:
+    """Replay 12 incidents with clock regressions and post-cancel replays."""
+    feed = observed_feed
+    start = datetime.fromisoformat(CAP_TIME)
+    await feed.start(snapshot())
+    for block in range(12):
+        origin = start + timedelta(hours=4 * block, minutes=1)
+        alert = deepcopy(cap_alert)
+        alert.update(
+            incidents=f"i-{block}", identifier=f"first-{block}", sent=origin.isoformat()
+        )
+        alert["info"][0]["expires"] = (origin + timedelta(hours=3)).isoformat()
+        update = followup(
+            alert,
+            "Update",
+            f"next-{block}",
+            (origin + timedelta(minutes=16)).isoformat(),
+        )
+        cancel = followup(
+            update,
+            "Cancel",
+            f"last-{block}",
+            (origin + timedelta(minutes=100)).isoformat(),
+        )
+        for minute in range(240):
+            now = origin + timedelta(minutes=minute)
+            freezer.move_to(now)
+            if minute < 16:
+                records = [alert]
+            elif minute < 100:
+                records = [update]
+            elif minute < 103:
+                records = [cancel]
+            elif minute < 112:
+                records = [alert]  # Older revision in a new snapshot.
+            else:
+                records = []
+            stale = minute in {6, 7, 28, 58, 101, 178}
+            if minute in {28, 58}:
+                records = []
+            timestamp = now - timedelta(minutes=4) if stale else now
+            await feed.poll(snapshot(*records, timestamp=timestamp.isoformat()))
+            if stale:
+                assert feed.coordinator.health.error == "older_snapshot"
+                _assert_states(feed, "unavailable", "unavailable")
+            elif minute < 100:
+                _assert_states(feed, "1", "on")
+                (current,) = feed.coordinator.data["alerts"]
+                assert current["identifier"] == records[0]["identifier"]
+            else:
+                _assert_states(feed, "0", "off")
+
+    stats = feed.coordinator.health.older_snapshots
+    assert (stats.total, stats.longest, stats.consecutive, stats.different) == (
+        72,
+        2,
+        0,
+        24,
+    )
+    assert Counter(e.data["reason"] for e in feed.events) == {
+        "new": 12,
+        "updated": 12,
+        "canceled": 12,
+    }
+    assert (
+        len(
+            {
+                (e.data["incident_id"], e.data["revision"], e.data["reason"])
+                for e in feed.events
+            }
+        )
+        == 36
+    )
+    # Only the last day's six revision boundaries should remain.
+    assert len(feed.coordinator._history.records) == 6

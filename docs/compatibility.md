@@ -1,4 +1,4 @@
-# Compatibility baseline for Krisinformation 2.6.0
+# Upgrading Krisinformation from 2.6.0
 
 This is the starting contract for upgrades. Consumers should allow extra fields.
 Each change to the meaning of a field or trigger needs a migration note and
@@ -6,11 +6,13 @@ a test covering a saved installation.
 
 ## Home Assistant and saved settings
 
-The minimum **tested** Core version for this series is 2026.12.2, pinned via
+The full suite runs on Core 2026.12.2, pinned via
 `pytest-homeassistant` with Python 3.14.2 or newer in the 3.14 series.
 HACS has no enforced lower bound. Keep the older scoped device lookup fallback.
-Support on earlier versions is unverified. Run the entire Linux suite on the
-test floor before depending on newer APIs.
+Focused migration checks on Core 2026.10.3 and 2026.11.0 cover the repair
+registry, setup, reload, switching environment and removal. These checks do
+not establish full support on older versions. Run the entire Linux suite
+before depending on newer APIs.
 
 | Saved config entry | Upgrade path |
 | --- | --- |
@@ -18,7 +20,8 @@ test floor before depending on newer APIs.
 | 2 | Default a missing VMA environment to production. |
 | 3 | Move optional data to options, preferring explicit options. Default news and notices on, seven days, ten items, national and unlocated content included. |
 | 4 | Preserve the SMHI setting or default it on. |
-| 5 | Load existing data and options directly. |
+| 5.1 | Keep data and options. Migrate to 5.2 with a repair reminder for existing test entries. Retry a failed reminder on the next load. |
+| 5.2 | Load existing data and options directly. |
 
 Keep user-assigned names, entity IDs, device IDs and the entry ID. Use
 `E` below for the immutable config entry ID. Device identifiers are tuples
@@ -28,8 +31,8 @@ unique IDs and the old `<slug>_E` device within the same entry.
 
 | Platform | Unique ID | Device | Available state and attributes |
 | --- | --- | --- | --- |
-| sensor | `krisinformation_E_vma_count` | `E_vma` | Integer count, `alerts` list |
-| binary_sensor | `krisinformation_E_vma_active` | `E_vma` | Safety, on for a nonempty list, same `alerts` |
+| sensor | `krisinformation_E_vma_count` | `E_vma` | Active incident count, `alerts`, `messages` and `environment` |
+| binary_sensor | `krisinformation_E_vma_active` | `E_vma` | Safety, on for a nonempty `alerts` list, same VMA attributes |
 | sensor | `krisinformation_E_news` | `E_content` | Integer count, `items` list, `latest` first item or null |
 | sensor | `krisinformation_E_notices` | `E_content` | Integer count, `items` list, `latest` first item or null |
 
@@ -38,7 +41,23 @@ exposes counts as state strings. Disabled content sources can have no entity.
 The large attributes are excluded from Recorder. Use the actual entity IDs in
 templates and cards, since registry renames and localization affect them.
 
+An update replaces the previous revision of its incident. `alerts[0]` has
+no guaranteed priority or recency. A cancellation never counts as active.
+The optional list of updates and cancellations is `messages`. The key stays
+present when the list is disabled. A failed poll never represents a zero.
+An older feed timestamp always fails, even when CAP data is unchanged.
+Revision boundaries are scoped by entry, environment and area. They survive
+reloads when storage works, normally for at least 24 hours and through
+the latest known expiry. They do not restore an active state by themselves.
+
 ## Automation events and payloads
+
+The table gives production names. Test VMA uses `krisinformation_test_*`.
+For every source, compare `config_entry_id`, `source`, `environment`, event
+type, `reason`, incident or content ID and opaque `revision` to identify a
+repeated delivery. For VMA use `incident_id`. For news and notices use
+`identifier`, since `incident_id` is null. The same CAP identifier can
+represent several incidents. See the [tested examples](../README.md#events-and-notifications).
 
 | Source | New | Updated | Ended or removed |
 | --- | --- | --- | --- |
@@ -70,10 +89,17 @@ Nullable fields keep their keys.
   boolean `is_smhi_weather_warning` and `layout` with text `background_color`,
   `icon` and boolean `right_aligned_icon`.
 
-The first VMA snapshot is silent. Content snapshots persist per entry and
-scope. In 2.6.0 absence could trigger cancellation and test VMA could share
-production event names. These are safety risks to correct. A missing item
-alone cannot confirm that an authority withdrew it.
+The first successful VMA snapshot after setup or reload is silent.
+Only CAP Cancel triggers `canceled_alert`. Missing and expired events
+carry the previous message with `confirmed: false`. Translations have a
+separate event. A transition through unavailable must not trigger a
+direct on-to-off automation.
+
+Content snapshots persist per entry and scope. On the first successful
+comparison after upgrading from the old revision format, a text change
+under the same ID can be silent. New and removed IDs still participate
+in the comparison. A removed item has `confirmed: false`. Changes to the
+display limit do not remove items from event tracking.
 
 ## Saved dashboards
 
@@ -98,3 +124,6 @@ sort_order: severity_then_time
 Verify editing preserves existing IDs and explicit sort order. Read the full
 `items` array once even when `latest` is also present. Retain flat legacy VMA
 records and nested CAP data. Never rewrite a saved dashboard during upgrade.
+Verify that duplicate or misplaced sensors do not double the visible count,
+that a renamed sensor still works, and that changing an entry cannot leave
+a previous environment or timestamp on screen.

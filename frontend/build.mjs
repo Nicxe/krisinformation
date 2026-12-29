@@ -5,15 +5,18 @@ import { build } from 'vite';
 
 const filename = 'krisinformation-alert-card.js';
 const target = new URL('../custom_components/krisinformation/www/' + filename, import.meta.url);
+const root = fileURLToPath(new URL('.', import.meta.url));
 const result = await build({
   configFile: false,
-  root: fileURLToPath(new URL('.', import.meta.url)),
+  root,
   publicDir: false,
   logLevel: 'warn',
   build: {
     target: 'es2022',
     write: false,
     minify: false,
+    // Rolldown emits module path comments relative to its working directory.
+    rolldownOptions: { cwd: root },
     lib: { entry: 'src/index.js', formats: ['es'], fileName: () => filename },
   },
 });
