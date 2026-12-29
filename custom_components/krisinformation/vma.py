@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import re
 from typing import Any
 
@@ -116,16 +116,80 @@ def _validate_message(message: dict) -> None:
         _validate_info(block)
 
 
-def validate_feed(payload: Any, previous: datetime | None) -> datetime:
+_HEADER_FIELDS = (
+    "sender",
+    "msgType",
+    "status",
+    "scope",
+    "incidents",
+    "references",
+    "note",
+)
+_INFO_FIELDS = (
+    "category",
+    "event",
+    "responseType",
+    "urgency",
+    "severity",
+    "certainty",
+    "headline",
+    "description",
+    "instruction",
+    "contact",
+    "senderName",
+    "parameters",
+    "web",
+    "area",
+    "resource",
+)
+
+
+def _info_values(block: dict) -> tuple:
+    """Compare fields used by the integration, not unknown API extensions."""
+    return tuple(block.get(key) for key in _INFO_FIELDS) + tuple(
+        parse_time(block[key]) if block.get(key) else None
+        for key in ("expires", "effective", "onset")
+    )
+
+
+def validate_feed(
+    payload: Any, previous: datetime | None, now: datetime
+) -> tuple[datetime, list[dict]]:
     """Check all records before computing changes, including other languages."""
     if not isinstance(payload, dict):
         raise InvalidFeed("Expected a VMA feed object")
     timestamp = parse_time(payload.get("timestamp"))
+    if timestamp - now > timedelta(minutes=1):
+        raise InvalidFeed("VMA snapshot is too far ahead of the local clock")
     if previous is not None and timestamp < previous:
         raise OlderSnapshot("VMA snapshot predates the last successful one")
+    duplicated: set[str] = set()
+    unique: dict[str, dict] = {}
+    languages: dict[str, dict[str, dict]] = {}
     for alert in _objects(payload.get("alerts"), "alerts"):
         _validate_message(alert)
-    return timestamp
+        key = alert["identifier"]
+        original = unique.setdefault(key, alert)
+        if original is not alert:
+            duplicated.add(key)
+        if original is not alert and (
+            any(alert.get(k) != original.get(k) for k in _HEADER_FIELDS)
+            or parse_time(alert["sent"]) != parse_time(original["sent"])
+        ):
+            raise InvalidFeed("Conflicting VMA identifiers")
+        blocks = languages.setdefault(key, {})
+        for block in alert.get("info") or ():
+            first = blocks.setdefault(block["language"], block)
+            if first is not block and _info_values(first) != _info_values(block):
+                raise InvalidFeed("Conflicting VMA language blocks")
+    # Keep the original fallback language order for a single CAP message.
+    records = []
+    for key, alert in unique.items():
+        blocks = languages[key]
+        order = sorted(blocks) if key in duplicated else blocks
+        records.append({**alert, "info": [blocks[lang] for lang in order]})
+    # A tolerated clock skew must not lock out the next correctly dated poll.
+    return min(timestamp, now), records
 
 
 def _reference_ids(message: dict) -> set[str]:
