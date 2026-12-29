@@ -76,3 +76,24 @@ async def test_temporary_http_failure_keeps_baseline(
     await vma_feed.poll(status=status, headers={"Retry-After": "120"})
     assert not vma_feed.coordinator.last_update_success
     assert not vma_feed.events
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+async def test_language_variants_of_one_revision(
+    vma_feed: VmaFeed, cap_alert: dict, reverse: bool
+) -> None:
+    """Split translations should supply the preferred language in either order."""
+    await vma_feed.start(snapshot())
+    english = {
+        **cap_alert,
+        "info": [
+            {**cap_alert["info"][0], "language": "en-US", "description": "Example."}
+        ],
+    }
+    rows = [cap_alert, english]
+    if reverse:
+        rows.reverse()
+    await vma_feed.poll(snapshot(*rows))
+    (current,) = vma_feed.coordinator.data["alerts"]
+    assert current["info"]["language"] == "sv-SE"
+    assert len(vma_feed.events) == 1

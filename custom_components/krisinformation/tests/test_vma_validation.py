@@ -144,3 +144,81 @@ async def test_snapshot_time_compares_instants_and_allows_extensions(
     await vma_feed.poll({**snapshot(timestamp="2026-12-01T10:06:00Z"), "extra": 1})
     assert vma_feed.coordinator.last_update_success
     _assert_states(vma_feed, "0", "off")
+
+
+@pytest.fixture
+def observed_feed(vma_feed: VmaFeed) -> VmaFeed:
+    """Include unconfirmed endings and translations in the replay checks."""
+    vma_feed.listen(
+        "krisinformation_missing_alert",
+        "krisinformation_expired_alert",
+        "krisinformation_translated_alert",
+    )
+    return vma_feed
+
+
+@pytest.mark.parametrize(
+    "conflict", ["description", "cancel", "same-language", "severity", "expires"]
+)
+@pytest.mark.parametrize("reverse", [False, True], ids=["original-first", "copy-first"])
+async def test_conflicting_duplicates_reject_whole_snapshot(
+    observed_feed: VmaFeed, cap_alert: dict, conflict: str, reverse: bool
+) -> None:
+    """Neither CAP record order nor info order may decide what users see."""
+    feed = observed_feed
+    await feed.start(snapshot(cap_alert))
+    previous = deepcopy(feed.coordinator.data["alerts"])
+    duplicate = deepcopy(cap_alert)
+    if conflict == "cancel":
+        duplicate.update(msgType="Cancel", info=None)
+    elif conflict == "severity":
+        duplicate["info"][0]["severity"] = "Minor"
+    elif conflict == "expires":
+        duplicate["info"][0]["expires"] = "2026-12-01T10:04:00Z"
+    else:
+        duplicate["info"][0]["description"] = "Motstridig information."
+    pair = [duplicate, cap_alert] if reverse else [cap_alert, duplicate]
+    if conflict == "same-language":
+        pair = [{**cap_alert, "info": [message["info"][0] for message in pair]}]
+    other = {**cap_alert, "incidents": "incident-b", "identifier": "message-b1"}
+    await feed.poll(snapshot(other, *pair))
+    _assert_invalid(feed)
+    assert feed.coordinator.data["alerts"] == previous
+
+    await feed.poll(snapshot(cap_alert))
+    _assert_states(feed, "1", "on")
+    assert feed.coordinator.data["alerts"] == previous
+    assert not feed.events
+
+
+async def test_duplicate_extensions_do_not_conflict(
+    observed_feed: VmaFeed, cap_alert: dict
+) -> None:
+    """Unrecognised provider metadata does not change a public revision."""
+    feed = observed_feed
+    await feed.start(snapshot(cap_alert))
+    extended = deepcopy(cap_alert)
+    extended["extension"] = True
+    extended["info"][0]["extension"] = {"new": 1}
+    for pair in ((cap_alert, extended), (extended, cap_alert)):
+        await feed.poll(snapshot(*pair))
+        _assert_states(feed, "1", "on")
+        assert not feed.events
+
+
+async def test_future_snapshot_cannot_advance_clock_past_now(
+    observed_feed: VmaFeed, cap_alert: dict
+) -> None:
+    """Reject more than a minute of skew and recover at the real source time."""
+    feed = observed_feed
+    await feed.start(snapshot(cap_alert))
+    previous = deepcopy(feed.coordinator.data["alerts"])
+    await feed.poll(snapshot(timestamp="2026-12-01T11:06:00.001+01:00"))
+    _assert_invalid(feed)
+    assert feed.coordinator.data["alerts"] == previous
+
+    for timestamp in ("2026-12-01T11:06:00+01:00", CAP_TIME):
+        await feed.poll(snapshot(cap_alert, timestamp=timestamp))
+        _assert_states(feed, "1", "on")
+        assert feed.coordinator.data["alerts"] == previous
+        assert not feed.events

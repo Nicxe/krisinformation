@@ -544,8 +544,10 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         if not self._entry_guard.current:
             return self.data
         try:
-            timestamp = validate_feed(data, self._source_timestamp)
-            normalized = self._normalize_data(data, self._get_language())
+            timestamp, records = validate_feed(
+                data, self._source_timestamp, dt_util.utcnow()
+            )
+            normalized = self._normalize_data({"alerts": records}, self._get_language())
             result = self._process_snapshot(normalized)
         except InvalidFeed as err:
             self.health.failure(
