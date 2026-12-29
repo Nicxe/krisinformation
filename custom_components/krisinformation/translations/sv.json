@@ -28,7 +28,7 @@
           "municipality": "VMA gäller det valda området. Väljer du en kommun får du nyheter och notiser för hela länet.",
           "include_update_cancel": "Attributet `messages` på båda VMA-sensorerna visar matchande uppdateringar och uttryckliga avlysningar från senaste svaret. Uppdaterade VMA räknas så länge de är aktiva. Avlysningar räknas aldrig. Händelser för automationer påverkas inte.",
           "severity_min": "Väljer du Allvarlig visas både Allvarlig och Extrem. Filtret gäller bara sensorerna.",
-          "api_environment": "Testflödet ersätter ordinarie VMA och kan utlösa automationer. Nyheter och notiser påverkas inte.",
+          "api_environment": "Test ersätter ordinarie VMA med ett testflöde som har egna händelser. Testdata kan fortfarande utlösa automationer som reagerar på sensorernas tillstånd. Nyheter och notiser kommer från ordinarie flöden.",
           "include_smhi_weather_warnings": "Stäng av om du använder SMHI Alerts och vill undvika dubbla vädervarningar."
         }
       },
@@ -54,7 +54,7 @@
           "municipality": "VMA gäller det valda området. Väljer du en kommun får du nyheter och notiser för hela länet.",
           "include_update_cancel": "Attributet `messages` på båda VMA-sensorerna visar matchande uppdateringar och uttryckliga avlysningar från senaste svaret. Uppdaterade VMA räknas så länge de är aktiva. Avlysningar räknas aldrig. Händelser för automationer påverkas inte.",
           "severity_min": "Väljer du Allvarlig visas både Allvarlig och Extrem. Filtret gäller bara sensorerna.",
-          "api_environment": "Testflödet ersätter ordinarie VMA och kan utlösa automationer. Nyheter och notiser påverkas inte.",
+          "api_environment": "Test ersätter ordinarie VMA med ett testflöde som har egna händelser. Testdata kan fortfarande utlösa automationer som reagerar på sensorernas tillstånd. Nyheter och notiser kommer från ordinarie flöden.",
           "include_smhi_weather_warnings": "Stäng av om du använder SMHI Alerts och vill undvika dubbla vädervarningar."
         }
       },
@@ -89,13 +89,19 @@
         "data_description": {
           "include_update_cancel": "Attributet `messages` på båda VMA-sensorerna visar matchande uppdateringar och uttryckliga avlysningar från senaste svaret. Uppdaterade VMA räknas så länge de är aktiva. Avlysningar räknas aldrig. Händelser för automationer påverkas inte.",
           "severity_min": "Väljer du Allvarlig visas både Allvarlig och Extrem. Filtret gäller bara sensorerna.",
-          "api_environment": "Testflödet ersätter ordinarie VMA och kan utlösa automationer. Nyheter och notiser påverkas inte.",
+          "api_environment": "Test ersätter ordinarie VMA med ett testflöde som har egna händelser. Testdata kan fortfarande utlösa automationer som reagerar på sensorernas tillstånd. Nyheter och notiser kommer från ordinarie flöden.",
           "include_smhi_weather_warnings": "Stäng av om du använder SMHI Alerts och vill undvika dubbla vädervarningar."
         }
       }
     },
     "error": {
       "whole_number": "Ange ett heltal."
+    }
+  },
+  "issues": {
+    "test_event_migration": {
+      "title": "Uppdatera testautomationer för VMA i {entry}",
+      "description": "I testläget tar den här konfigurationen inte emot skarpa VMA. Välj **Ordinarie** under **VMA-flöde** för att ta emot skarpa VMA.\n\nÄndra händelsetypen i de automationer som ska reagera på testflödet. Använd följande namn för respektive händelse.\n\n- Nytt VMA `krisinformation_test_new_alert`\n- Uppdatering `krisinformation_test_updated_alert`\n- Avlysning `krisinformation_test_canceled_alert`\n\nKontrollera även automationer som reagerar på sensorernas tillstånd. Testdata kan fortfarande utlösa dem."
     }
   },
   "entity": {

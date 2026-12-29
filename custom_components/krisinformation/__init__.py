@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from aiohttp import ClientError, ClientResponseError
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -38,6 +38,9 @@ from .const import (
     EVENT_CANCELED_ALERT,
     EVENT_NEW_ALERT,
     EVENT_UPDATED_ALERT,
+    EVENT_TEST_CANCELED_ALERT,
+    EVENT_TEST_NEW_ALERT,
+    EVENT_TEST_UPDATED_ALERT,
     INCLUDE_UPDATE_CANCEL_DEFAULT,
     INCLUDE_NATIONAL_DEFAULT,
     INCLUDE_NEWS_DEFAULT,
@@ -116,6 +119,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     coordinator = KrisinformationDataUpdateCoordinator(
         hass, session, entry, timedelta(seconds=VMA_UPDATE_INTERVAL_SECONDS)
     )
+    if coordinator.environment == API_ENV_PRODUCTION:
+        ir.async_delete_issue(hass, DOMAIN, f"test_event_migration_{entry.entry_id}")
     await coordinator.async_config_entry_first_refresh()
     api_client = KrisinformationApiClient(session)
     event_tracker = ContentEventTracker(hass, entry.entry_id)
@@ -281,6 +286,23 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             version=5,
         )
         _LOGGER.info("Migration to v5 successful for %s", entry.title)
+    if entry.version == 5 and entry.minor_version < 2:
+        if (
+            entry.options.get(CONF_API_ENV, entry.data.get(CONF_API_ENV))
+            == API_ENV_TEST
+        ):
+            ir.async_create_issue(
+                hass,
+                DOMAIN,
+                f"test_event_migration_{entry.entry_id}",
+                config_entry_id=entry.entry_id,
+                is_fixable=False,
+                is_persistent=True,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="test_event_migration",
+                translation_placeholders={"entry": entry.title},
+            )
+        hass.config_entries.async_update_entry(entry, minor_version=2)
     return True
 
 
@@ -297,6 +319,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         self.config_entry = config_entry
         self.config = config_entry.data
         self.options = config_entry.options
+        self.environment = self._get_effective_option(CONF_API_ENV, API_ENV_PRODUCTION)
 
         # State tracking for events
         self._incident_state: Dict[str, Dict[str, Any]] = {}
@@ -318,7 +341,6 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         return self._get_effective_option(CONF_LANGUAGE, LANGUAGE_DEFAULT)
 
     def _get_filters(self) -> Dict[str, Any]:
-        environment = self._get_effective_option(CONF_API_ENV, API_ENV_PRODUCTION)
         return {
             "include_update_cancel": self._get_effective_option(
                 CONF_INCLUDE_UPDATE_CANCEL, INCLUDE_UPDATE_CANCEL_DEFAULT
@@ -327,7 +349,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                 CONF_SEVERITY_MIN, SEVERITY_MIN_DEFAULT
             ),
             "statuses": VMA_TEST_STATUSES
-            if environment == API_ENV_TEST
+            if self.environment == API_ENV_TEST
             else VMA_PRODUCTION_STATUSES,
         }
 
@@ -335,8 +357,9 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         selected = self.config.get(CONF_MUNICIPALITY, MUNICIPALITY_DEFAULT)
         geocode = _get_geocode(selected)
         # Determine API environment
-        env = self._get_effective_option(CONF_API_ENV, API_ENV_PRODUCTION)
-        url = TEST_BASE_URL if env == API_ENV_TEST else PRODUCTION_BASE_URL
+        if self.environment not in (API_ENV_PRODUCTION, API_ENV_TEST):
+            raise UpdateFailed("Invalid VMA environment")
+        url = TEST_BASE_URL if self.environment == API_ENV_TEST else PRODUCTION_BASE_URL
         params: Dict[str, str] = {}
         if geocode:
             params["geocode"] = geocode
@@ -484,6 +507,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         active = []
         updates = []
         for message in current.values():
+            message["environment"] = self.environment
             if not self._meets_severity(message, filters):
                 continue
             if message["msgType"] != "Cancel":
@@ -508,6 +532,12 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             "Update": EVENT_UPDATED_ALERT,
             "Cancel": EVENT_CANCELED_ALERT,
         }
+        if self.environment == API_ENV_TEST:
+            names = {
+                "Alert": EVENT_TEST_NEW_ALERT,
+                "Update": EVENT_TEST_UPDATED_ALERT,
+                "Cancel": EVENT_TEST_CANCELED_ALERT,
+            }
         for incident, message in current.items():
             previous = previous_state.get(incident)
             if previous and (

@@ -578,7 +578,7 @@ class TestFiltering:
             normalized[0]["status"] = status
             assert coordinator._process_snapshot(normalized)["alerts"] == []
 
-    async def test_test_environment_includes_test_messages(
+    async def test_test_environment_includes_exercises(
         self,
         hass: HomeAssistant,
         single_alert_response: dict[str, Any],
@@ -599,7 +599,7 @@ class TestFiltering:
             hass, MagicMock(), entry, timedelta(seconds=60)
         )
         normalized = coordinator._normalize_data(single_alert_response, "sv-SE")
-        normalized[0]["status"] = "Test"
+        normalized[0]["status"] = "Exercise"
 
         assert coordinator._process_snapshot(normalized)["alerts"]
 

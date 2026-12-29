@@ -115,7 +115,7 @@ These screenshots use fictional data. The first shows all three sources with det
 
 ### Choose what appears
 
-- **At setup**, choose the municipality or county that supplies your sensors. For example, Lund selects local VMA messages and county-level content for Skåne. A minimum VMA severity of **Severe** includes **Severe** and **Extreme** in the sensors. The test feed replaces live VMA messages and can trigger automations.
+- **At setup**, choose the municipality or county that supplies your sensors. For example, Lund selects local VMA messages and county-level content for Skåne. A minimum VMA severity of **Severe** includes **Severe** and **Extreme** in the sensors. The test feed replaces live VMA messages. It uses separate events, but sensor state automations can still run. Alerts with unknown severity remain visible because they cannot be ranked safely.
 - **On the card**, leave a filter empty to include all values. The area filter matches part of the area text already in the sensors, so entering `Lund` can hide items labelled only `Skåne`. News and notices use **Unknown** for severity. Include it when filtering if you want to keep those sources visible.
 - **Under Fields and order**, use the switches to choose which fields appear. Move a field below the **Details** line to put it in the expandable part of each item.
 
@@ -232,7 +232,16 @@ Look for the test notification in Home Assistant. This checks the automation onl
 
 In the integration options, select **Test** for the VMA feed (called **VMA API environment** in earlier versions). This replaces the live VMA feed on that instance. News and notices still use the regular Krisinformation.se API.
 
-The integration checks about once a minute. SR decides when to publish test alerts, so you may have to wait. The first check can populate the card. To test the automation as well, keep the local notification action and use `krisinformation_new_alert` for the next new test alert.
+The integration checks about once a minute. The first successful snapshot can populate the card without firing events. For a test automation, use `krisinformation_test_new_alert` with a local notification. SR determines when an eligible message is available. See [test feed migration](MIGRATION.md#separate-vma-test-events).
+
+Both VMA entities expose `environment` even with no messages. For sensor-based automations, require `environment` to equal `production` and check availability before acting. A test feed can change the same sensor states. The [SR contract](https://vmaapi.sr.se/swagger/v3.0/swagger.json) distinguishes the test endpoint from the status on each message.
+
+| VMA feed | Eligible public statuses | Event names |
+| --- | --- | --- |
+| production | Actual | `krisinformation_new_alert`, `krisinformation_updated_alert`, `krisinformation_canceled_alert` |
+| test | Actual, Exercise | `krisinformation_test_new_alert`, `krisinformation_test_updated_alert`, `krisinformation_test_canceled_alert` |
+
+Check `status` for exercises. Neither feed publishes system tests (`Test`), `System`, `Draft`, private or restricted messages. News and notices always use their regular sources.
 
 ## Release assets and migration
 
