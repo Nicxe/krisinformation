@@ -1,0 +1,146 @@
+"""A damaged SR snapshot must never end or replay a VMA."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+
+import pytest
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.update_coordinator import UpdateFailed
+
+from custom_components.krisinformation.const import DOMAIN
+
+from .cap import CAP_EVENTS, CAP_TIME, VmaFeed, snapshot
+
+
+def _assert_states(feed: VmaFeed, count: str, active: str) -> None:
+    """Check the two public states used by dashboards and automations."""
+    registry = er.async_get(feed.hass)
+    for domain, suffix, expected in (
+        ("sensor", "count", count),
+        ("binary_sensor", "active", active),
+    ):
+        unique_id = f"{DOMAIN}_{feed.entry.entry_id}_vma_{suffix}"
+        entity_id = registry.async_get_entity_id(domain, DOMAIN, unique_id)
+        assert entity_id is not None
+        state = feed.hass.states.get(entity_id)
+        assert state is not None and state.state == expected
+
+
+def _assert_invalid(feed: VmaFeed) -> None:
+    """Reject the entire response as a source error without lifecycle events."""
+    assert not feed.coordinator.last_update_success
+    assert isinstance(feed.coordinator.last_exception, UpdateFailed)
+    assert not feed.events
+    _assert_states(feed, "unavailable", "unavailable")
+
+
+async def test_partial_snapshot_recovery(vma_feed: VmaFeed, cap_alert: dict) -> None:
+    """A failed poll neither forgets A nor consumes B before its first valid poll."""
+    other = {**cap_alert, "incidents": "incident-b", "identifier": "message-b1"}
+    await vma_feed.start(snapshot(cap_alert))
+    _assert_states(vma_feed, "1", "on")
+    previous = deepcopy(vma_feed.coordinator.data["alerts"])
+
+    damaged = snapshot(other, timestamp="2026-12-01T10:06:00Z")
+    damaged["alerts"].append(None)
+    await vma_feed.poll(damaged)
+    _assert_invalid(vma_feed)
+    assert vma_feed.coordinator.data["alerts"] == previous
+
+    # The timestamp of the invalid snapshot must not become the high-water mark.
+    await vma_feed.poll(snapshot(cap_alert))
+    _assert_states(vma_feed, "1", "on")
+    assert not vma_feed.events
+    await vma_feed.poll(snapshot(cap_alert, other))
+    _assert_states(vma_feed, "2", "on")
+    assert [(e.event_type, e.data["identifier"]) for e in vma_feed.events] == [
+        (CAP_EVENTS[0], "message-b1")
+    ]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param([], id="not-an-object"),
+        pytest.param({"alerts": []}, id="missing-timestamp"),
+        pytest.param({"alerts": [], "timestamp": 123}, id="numeric-timestamp"),
+        pytest.param(snapshot(timestamp="invalid"), id="malformed-timestamp"),
+        pytest.param({"timestamp": CAP_TIME}, id="missing-alerts"),
+        pytest.param({"timestamp": CAP_TIME, "alerts": None}, id="null-alerts"),
+        pytest.param({"timestamp": CAP_TIME, "alerts": {}}, id="object-alerts"),
+    ],
+)
+async def test_invalid_envelope_is_not_an_empty_snapshot(
+    vma_feed: VmaFeed, cap_alert: dict, payload: object
+) -> None:
+    """Only a successful response can replace a previously active snapshot."""
+    await vma_feed.start(snapshot(cap_alert))
+    await vma_feed.poll(payload)
+    _assert_invalid(vma_feed)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("identifier", "  "),
+        ("sender", None),
+        ("sent", "not-a-date"),
+        ("status", "UnexpectedStatus"),
+        ("scope", "UnexpectedScope"),
+        ("msgType", "UnexpectedType"),
+        ("info", None),
+        ("info", {}),
+        ("info", [None]),
+    ],
+)
+async def test_invalid_message_invalidates_whole_snapshot(
+    vma_feed: VmaFeed, cap_alert: dict, field: str, value: object
+) -> None:
+    """An incomplete message cannot masquerade as an absent or filtered VMA."""
+    await vma_feed.start(snapshot(cap_alert))
+    await vma_feed.poll(snapshot({**cap_alert, field: value}))
+    _assert_invalid(vma_feed)
+
+
+async def test_missing_incidents(vma_feed: VmaFeed, cap_alert: dict) -> None:
+    """Losing the SR incident key must not generate a second alert identity."""
+    await vma_feed.start(snapshot(cap_alert))
+    damaged = snapshot(cap_alert)
+    del damaged["alerts"][0]["incidents"]
+    await vma_feed.poll(damaged)
+    _assert_invalid(vma_feed)
+
+
+@pytest.mark.parametrize("field", ["effective", "onset", "expires"])
+async def test_invalid_time_in_second_language(
+    vma_feed: VmaFeed, cap_alert: dict, field: str
+) -> None:
+    """Validate all language blocks, including one the user does not display."""
+    await vma_feed.start(snapshot(cap_alert))
+    damaged = snapshot(cap_alert)
+    damaged["alerts"][0]["info"].append(
+        {**cap_alert["info"][0], "language": "en-US", field: "not-a-date"}
+    )
+    await vma_feed.poll(damaged)
+    _assert_invalid(vma_feed)
+
+
+async def test_snapshot_time_compares_instants_and_allows_extensions(
+    vma_feed: VmaFeed, cap_alert: dict
+) -> None:
+    """An older empty poll cannot override active alerts even with another offset."""
+    await vma_feed.start(snapshot(cap_alert))
+    await vma_feed.poll(snapshot(timestamp="2026-12-01T11:04:59+01:00"))
+    _assert_invalid(vma_feed)
+
+    same = snapshot(cap_alert, timestamp="2026-12-01T11:05:00+01:00")
+    same["alerts"][0]["extension"] = True
+    same["alerts"][0]["info"][0]["extension"] = {"new": 1}
+    await vma_feed.poll(same)
+    _assert_states(vma_feed, "1", "on")
+    assert not vma_feed.events
+
+    await vma_feed.poll({**snapshot(timestamp="2026-12-01T10:06:00Z"), "extra": 1})
+    assert vma_feed.coordinator.last_update_success
+    _assert_states(vma_feed, "0", "off")

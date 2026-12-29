@@ -72,6 +72,7 @@ from .helpers import (
     vma_device_identifier,
 )
 from .runtime_data import KrisinformationRuntimeData
+from .vma import InvalidFeed, validate_feed
 
 _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -300,6 +301,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         # State tracking for events
         self._incident_state: Dict[str, Dict[str, Any]] = {}
         self._events_initialized = False
+        self._source_timestamp: datetime | None = None
 
         self._user_agent = self._compose_user_agent()
 
@@ -384,8 +386,13 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             ) from err
         except ClientError as err:
             raise UpdateFailed(f"VMA API network error: {err}") from err
-        except Exception as err:  # noqa: BLE001
-            raise UpdateFailed(f"Unexpected VMA API error: {err}") from err
+        except (ValueError, TypeError) as err:
+            raise UpdateFailed("Invalid VMA response encoding") from err
+
+        try:
+            timestamp = validate_feed(data, self._source_timestamp)
+        except InvalidFeed as err:
+            raise UpdateFailed(f"Invalid VMA response: {err}") from err
 
         if self.update_interval != self._default_update_interval:
             self.update_interval = self._default_update_interval
@@ -402,6 +409,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             alert for alert in normalized if alert.get("status") in filters["statuses"]
         ]
         self._emit_events(event_alerts)
+        self._source_timestamp = timestamp
 
         return {"alerts": active_alerts}
 
