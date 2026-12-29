@@ -17,6 +17,24 @@ def _api_value(value: dict[str, Any], key: str, default: Any = None) -> Any:
     return value.get(camel_key, value.get(key, default))
 
 
+def _test_flag(value: dict[str, Any]) -> bool:
+    """An ambiguous or malformed test marker cannot identify a public article."""
+    flags = set()
+    for field in ("isTest", "IsTest"):
+        if field not in value:
+            continue
+        flag = value[field]
+        if isinstance(flag, bool):
+            flags.add(flag)
+        elif isinstance(flag, str) and flag.strip().lower() in {"true", "false"}:
+            flags.add(flag.strip().lower() == "true")
+        else:
+            raise ValueError("Invalid news test flag")
+    if len(flags) > 1:
+        raise ValueError("Conflicting news test flags")
+    return True in flags
+
+
 class _TextExtractor(HTMLParser):
     """Extract safe, readable text from API-provided HTML."""
 
@@ -176,6 +194,10 @@ class NewsItem:
     def from_api(cls, value: dict[str, Any]) -> NewsItem:
         content_id = _optional_int(_api_value(value, "ContentId"))
         identifier = _optional_text(_api_value(value, "Identifier"))
+        raw_updated = _api_value(value, "Updated")
+        updated = _parse_datetime(raw_updated)
+        if raw_updated not in (None, "") and updated is None:
+            raise ValueError("Invalid news revision time")
         return cls(
             identifier=identifier
             or (str(content_id) if content_id is not None else ""),
@@ -186,13 +208,13 @@ class NewsItem:
             body_text=html_to_text(_api_value(value, "BodyText")),
             push_message=_optional_text(_api_value(value, "PushMessage")),
             published=_parse_datetime(_api_value(value, "Published")),
-            updated=_parse_datetime(_api_value(value, "Updated")),
+            updated=updated,
             image_url=_optional_text(_api_value(value, "ImageLink")),
             web_url=_optional_text(_api_value(value, "Web")),
             language=_optional_text(_api_value(value, "Language")),
             event=_optional_text(_api_value(value, "Event")),
             sender_name=_optional_text(_api_value(value, "SenderName")),
-            is_test=bool(_api_value(value, "IsTest", False)),
+            is_test=_test_flag(value),
             push=bool(_api_value(value, "Push", False)),
             areas=_areas_from_api(_api_value(value, "Area")),
             links=_links_from_api(_api_value(value, "Links")),
