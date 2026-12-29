@@ -15,10 +15,6 @@ class InvalidFeed(ValueError):
     """The snapshot cannot safely replace the last successful one."""
 
 
-class OlderSnapshot(InvalidFeed):
-    """The provider returned an older snapshot than the one in use."""
-
-
 def parse_time(value: Any) -> datetime:
     """Compare only timestamps with explicit offsets."""
     if not isinstance(value, str) or not _TIMESTAMP.fullmatch(value):
@@ -152,17 +148,26 @@ def _info_values(block: dict) -> tuple:
     )
 
 
-def validate_feed(
-    payload: Any, previous: datetime | None, now: datetime
-) -> tuple[datetime, list[dict]]:
+def snapshot_content(records: list[dict]) -> dict[str, tuple]:
+    """Compare known CAP fields across all languages, independent of alert order."""
+    return {
+        record["identifier"]: (
+            parse_time(record["sent"]),
+            tuple(record.get(key) for key in _HEADER_FIELDS),
+            # Language order matters when falling back to the first block.
+            tuple((block["language"], _info_values(block)) for block in record["info"]),
+        )
+        for record in records
+    }
+
+
+def validate_feed(payload: Any, now: datetime) -> tuple[datetime, list[dict]]:
     """Check all records before computing changes, including other languages."""
     if not isinstance(payload, dict):
         raise InvalidFeed("Expected a VMA feed object")
     timestamp = parse_time(payload.get("timestamp"))
     if timestamp - now > timedelta(minutes=1):
         raise InvalidFeed("VMA snapshot is too far ahead of the local clock")
-    if previous is not None and timestamp < previous:
-        raise OlderSnapshot("VMA snapshot predates the last successful one")
     duplicated: set[str] = set()
     unique: dict[str, dict] = {}
     languages: dict[str, dict[str, dict]] = {}

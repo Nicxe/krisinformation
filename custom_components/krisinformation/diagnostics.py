@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
@@ -80,6 +81,7 @@ async def async_get_config_entry_diagnostics(
             "api_version": health.api_version,
             "latest_api_version": health.latest_api_version,
             "api_warning": health.api_warning,
+            **({"older_snapshots": asdict(health.older_snapshots)} if vma else {}),
         }
 
     return {

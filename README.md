@@ -93,7 +93,8 @@ News and notice items include text, dates, areas and links. Notices also include
 
 Download diagnostics from the integration entry under **Settings → Devices & services**. Under `data.sources`, check `enabled`, `environment` and `last_success` before using `count`. A failed request retains the last known count. An unknown count is null. Each source reports attempt, success and failure times in UTC since the entry loaded. These times stay out of entity attributes so unchanged polls do not generate state changes.
 
-- `older_snapshot` means SR supplied a timestamp older than the accepted response. Wait for a current response. A repeated timestamp is valid.
+- `older_snapshot` means SR supplied a timestamp older than the accepted response. Even an identical older response makes VMA unavailable. Recovery is automatic on the next valid current response. A repeated timestamp is valid.
+- VMA diagnostics under `older_snapshots` show the total, current and longest runs of older responses since the entry loaded. `different` counts those whose known CAP fields differed from the last accepted feed, across all languages. `last_lag_seconds` and `last_content_changed` describe the most recent rejected older response, even after recovery. They measure the difference between feeds, not the age or validity of a warning.
 - `rate_limited` or `unavailable` can include a `retry_at` deadline. This is the earliest permitted request. The actual poll may run later.
 - The VMA version fields and warning flag describe the last HTTP response. No warning text is copied. A false `storage_healthy` means content history may be incomplete on restart.
 
