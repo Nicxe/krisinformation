@@ -32,6 +32,15 @@ class KrisinformationApiResponseError(KrisinformationApiError):
     """Raised when the Krisinformation API returns an invalid response."""
 
 
+class KrisinformationApiRetry(KrisinformationApiResponseError):
+    """Provide retry guidance without exposing response content."""
+
+    def __init__(self, status: int, retry_after: str | None) -> None:
+        super().__init__(f"HTTP {status}")
+        self.status = status
+        self.retry_after = retry_after
+
+
 def integration_user_agent() -> str:
     """Return the integration user agent sent to upstream APIs."""
     return (
@@ -71,6 +80,10 @@ class KrisinformationApiClient:
                 async with self._session.get(
                     url, params=params, headers=self._headers
                 ) as response:
+                    if response.status in (429, 503):
+                        raise KrisinformationApiRetry(
+                            response.status, response.headers.get("Retry-After")
+                        )
                     response.raise_for_status()
                     payload = await response.json(content_type=None)
         except asyncio.TimeoutError as err:

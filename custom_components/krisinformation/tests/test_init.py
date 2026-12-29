@@ -389,66 +389,31 @@ class TestRequestContract:
         assert set(params) == {"geocode"}
 
 
-class TestRateLimiting:
-    """Test 429 rate limiting handling."""
+async def test_rate_limit_survives_setup_retry(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    empty_response: dict[str, Any],
+    freezer,
+) -> None:
+    """A forced reload cannot bypass the upstream delay on first setup."""
+    freezer.move_to("2026-12-01T10:00:00Z")
+    aioclient_mock.get(PRODUCTION_BASE_URL, status=429, headers={"Retry-After": "1800"})
+    mock_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert aioclient_mock.call_count == 1
 
-    async def test_429_increases_update_interval(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-        aioclient_mock: AiohttpClientMocker,
-        empty_response: dict[str, Any],
-    ) -> None:
-        """Test 429 response increases the update interval."""
-        # First request succeeds
-        aioclient_mock.get(PRODUCTION_BASE_URL, json=empty_response)
-        mock_config_entry.add_to_hass(hass)
-
-        await hass.config_entries.async_setup(mock_config_entry.entry_id)
-        await hass.async_block_till_done()
-        coordinator = mock_config_entry.runtime_data.vma_coordinator
-
-        original_interval = coordinator.update_interval
-
-        aioclient_mock.clear_requests()
-        # Second request rate limited
-        aioclient_mock.get(
-            PRODUCTION_BASE_URL,
-            status=429,
-            headers={"Retry-After": "600"},
-        )
-
-        await coordinator.async_refresh()
-
-        # Interval should have increased
-        assert coordinator.update_interval > original_interval
-        assert coordinator.last_update_success is False
-
-    async def test_429_max_interval_capped(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-        aioclient_mock: AiohttpClientMocker,
-        empty_response: dict[str, Any],
-    ) -> None:
-        """Test 429 response caps interval at 900 seconds."""
-        # First request succeeds
-        aioclient_mock.get(PRODUCTION_BASE_URL, json=empty_response)
-        mock_config_entry.add_to_hass(hass)
-
-        await hass.config_entries.async_setup(mock_config_entry.entry_id)
-        await hass.async_block_till_done()
-        coordinator = mock_config_entry.runtime_data.vma_coordinator
-
-        aioclient_mock.clear_requests()
-        aioclient_mock.get(PRODUCTION_BASE_URL, status=429)
-
-        # Trigger multiple 429s
-        for _ in range(5):
-            await coordinator.async_refresh()
-
-        # Interval should be capped at 900 seconds
-        assert coordinator.update_interval.total_seconds() <= 900
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(PRODUCTION_BASE_URL, json=empty_response)
+    await hass.config_entries.async_reload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert aioclient_mock.call_count == 0
+    freezer.move_to("2026-12-01T10:30:00Z")
+    assert await hass.config_entries.async_reload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert aioclient_mock.call_count == 1
+    assert mock_config_entry.runtime_data.vma_coordinator.last_update_success
 
 
 class TestPolling:

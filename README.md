@@ -20,6 +20,8 @@ The repository contains both the Home Assistant integration and the bundled `kri
 | News | Krisinformation API v3 `/news` | 10 minutes | Count sensor, normalized items, lifecycle events |
 | Notices | Krisinformation API v3 `/notices` | 5 minutes | Count sensor, normalized items, lifecycle events |
 
+For HTTP 429 or 503, each source honors `Retry-After` in seconds or as an HTTP date. A short wait never speeds up polling. Missing or unusable instructions trigger an increasing delay of up to 15 minutes. A valid longer wait takes precedence. Manual refresh and reloading the same entry respect the pause. The pause is held in memory until a successful request, entry removal or a full Home Assistant restart.
+
 The integration deliberately does not use Krisinformation's editorial `/notifications` endpoint because Krisinformation is retiring it on 21 September 2026. The supported `/notices` endpoint is used instead.
 
 ## Installation

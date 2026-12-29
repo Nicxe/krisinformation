@@ -11,7 +11,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import KrisinformationApiClient, KrisinformationApiError
+from .api import (
+    KrisinformationApiClient,
+    KrisinformationApiError,
+    KrisinformationApiRetry,
+)
 from .const import (
     CONF_LANGUAGE,
     CONF_INCLUDE_NATIONAL,
@@ -35,6 +39,7 @@ from .const import (
     NOTICES_UPDATE_INTERVAL_SECONDS,
 )
 from .helpers import county_code_for_location, content_matches_geography
+from .retry import source_retry
 from .models import NewsItem, NoticeItem
 from .event_tracker import ContentEventTracker
 
@@ -96,6 +101,9 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
         )
         self._client = client
         self._entry = entry
+        self.retry = source_retry(
+            hass, entry.entry_id, "news", NEWS_UPDATE_INTERVAL_SECONDS
+        )
         self._event_tracker = event_tracker
 
     async def _async_update_data(self) -> tuple[NewsItem, ...]:
@@ -105,6 +113,7 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
                     "news", (), scope=_content_scope(self._entry, "news")
                 )
             return ()
+        self.retry.check()
         location = self._entry.data.get(CONF_MUNICIPALITY, MUNICIPALITY_DEFAULT)
         county_code = county_code_for_location(location)
         try:
@@ -114,6 +123,8 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
                 all_counties=county_code is None,
                 days=_entry_option(self._entry, CONF_NEWS_DAYS, NEWS_DEFAULT_DAYS),
             )
+        except KrisinformationApiRetry as err:
+            raise self.retry.defer(err.status, err.retry_after) from err
         except KrisinformationApiError as err:
             raise UpdateFailed(f"Unable to update Krisinformation news: {err}") from err
         filtered = (
@@ -131,6 +142,7 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
             )
         )
         filtered_items = tuple(filtered)
+        self.retry.success()
         if self._event_tracker:
             await self._event_tracker.async_process(
                 "news",
@@ -162,6 +174,9 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
         )
         self._client = client
         self._entry = entry
+        self.retry = source_retry(
+            hass, entry.entry_id, "notices", NOTICES_UPDATE_INTERVAL_SECONDS
+        )
         self._event_tracker = event_tracker
 
     async def _async_update_data(self) -> tuple[NoticeItem, ...]:
@@ -173,6 +188,7 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
                     "notices", (), scope=_content_scope(self._entry, "notices")
                 )
             return ()
+        self.retry.check()
         location = self._entry.data.get(CONF_MUNICIPALITY, MUNICIPALITY_DEFAULT)
         county_code = county_code_for_location(location)
         try:
@@ -181,6 +197,8 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
                 county_codes=(county_code,) if county_code else None,
                 all_counties=county_code is None,
             )
+        except KrisinformationApiRetry as err:
+            raise self.retry.defer(err.status, err.retry_after) from err
         except KrisinformationApiError as err:
             raise UpdateFailed(
                 f"Unable to update Krisinformation notices: {err}"
@@ -206,6 +224,7 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
             and (include_smhi_weather_warnings or not item.is_smhi_weather_warning)
         )
         filtered_items = tuple(filtered)
+        self.retry.success()
         if self._event_tracker:
             await self._event_tracker.async_process(
                 "notices",
