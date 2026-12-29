@@ -284,6 +284,101 @@ async def test_stale_vma_is_distinct_from_unknown_content_count(
         assert health["error"] == error
 
 
+@pytest.mark.parametrize(
+    "recovery_time",
+    ["2026-12-01T11:05:00+01:00", "2026-12-01T10:06:00Z"],
+    ids=["same-instant", "newer"],
+)
+async def test_older_first_vma_after_reload_keeps_other_sources_available(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    cap_alert: dict,
+    news_response: list[dict],
+    freezer,
+    recovery_time: str,
+) -> None:
+    """Keep the saved SR clock across reload without restoring live CAP data."""
+    aioclient_mock.get(PRODUCTION_BASE_URL, json=snapshot(cap_alert))
+    aioclient_mock.get(KRISINFORMATION_NEWS_URL, json=[])
+    aioclient_mock.get(KRISINFORMATION_NOTICES_URL, json=[])
+    entry = await _start(hass, api_environment="production")
+    feed = VmaFeed(hass, aioclient_mock, entry)
+    feed.listen(
+        "krisinformation_missing_alert",
+        "krisinformation_expired_alert",
+        "krisinformation_translated_alert",
+    )
+    news_events = []
+    hass.bus.async_listen("krisinformation_new_news", news_events.append)
+    before = _entity_snapshots(hass, entry)
+    count, active, news, notices = before
+    assert before[count][0] == "1" and before[active][0] == "on"
+
+    freezer.move_to(_START + timedelta(minutes=2))
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(
+        PRODUCTION_BASE_URL, json=snapshot(timestamp="2026-12-01T10:04:45Z")
+    )
+    aioclient_mock.get(KRISINFORMATION_NEWS_URL, json=[])
+    aioclient_mock.get(KRISINFORMATION_NOTICES_URL, json=[])
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    for attempt, lag in ((1, 15), (2, 1)):
+        if attempt == 2:
+            # A failed poll must not lower the boundary or seed a CAP comparison.
+            await feed.poll(snapshot(cap_alert, timestamp="2026-12-01T10:04:59Z"))
+        report = await async_get_config_entry_diagnostics(hass, entry)
+        health = report["sources"]["vma"]
+        assert health["error"] == "older_snapshot"
+        assert health["last_success"] is False
+        assert health["last_success_at"] is None and health["count"] is None
+        assert health["older_snapshots"] == {
+            **_NO_OLDER,
+            "total": attempt,
+            "consecutive": attempt,
+            "longest": attempt,
+            "last_lag_seconds": lag,
+        }
+        assert not feed.events
+        assert hass.states.is_state(count, "unavailable")
+        assert hass.states.is_state(active, "unavailable")
+        assert hass.states.is_state(news, "0")
+        assert hass.states.is_state(notices, "0")
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(KRISINFORMATION_NEWS_URL, json=news_response[:1])
+    await entry.runtime_data.news_coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.is_state(news, "1")
+    assert [event.data["identifier"] for event in news_events] == [
+        news_response[0]["Identifier"]
+    ]
+    assert hass.states.is_state(active, "unavailable")
+
+    await feed.poll(snapshot(cap_alert, timestamp=recovery_time))
+    recovered = (await async_get_config_entry_diagnostics(hass, entry))["sources"][
+        "vma"
+    ]
+    assert recovered["last_success"] is True and recovered["error"] is None
+    assert recovered["count"] == 1
+    assert recovered["older_snapshots"]["consecutive"] == 0
+    assert recovered["older_snapshots"]["last_content_changed"] is None
+    assert hass.states.is_state(count, "1")
+    assert hass.states.is_state(active, "on")
+    assert not feed.events
+
+    # A local baseline now exists, so an older empty response is measurably different.
+    await feed.poll(snapshot(timestamp="2026-12-01T10:04:59Z"))
+    stale = (await async_get_config_entry_diagnostics(hass, entry))["sources"]["vma"]
+    assert stale["older_snapshots"]["last_content_changed"] is True
+    assert stale["older_snapshots"]["different"] == 1
+    assert stale["count"] == 1 and hass.states.is_state(active, "unavailable")
+    await feed.poll(snapshot(cap_alert, timestamp="2026-12-01T10:07:00Z"))
+    assert hass.states.is_state(active, "on")
+    assert not feed.events
+
+
 async def test_older_vma_observations_are_private_and_entry_local(
     vma_feed: VmaFeed, cap_alert: dict, freezer
 ) -> None:

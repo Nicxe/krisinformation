@@ -1,6 +1,7 @@
 """Exercise an extracted release in an isolated configuration directory."""
 
 from collections import Counter
+from datetime import timedelta
 import json
 import os
 from pathlib import Path
@@ -17,8 +18,15 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
-from pytest_homeassistant.common import MockConfigEntry, flush_store
-from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
+from pytest_homeassistant.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    flush_store,
+)
+from pytest_homeassistant.test_util.aiohttp import (
+    AiohttpClientMocker,
+    AiohttpClientMockResponse,
+)
 
 DOMAIN = "krisinformation"
 PHASE = os.environ.get("RELEASE_TEST_PHASE")
@@ -127,16 +135,27 @@ async def test_installed_release(
     hass: HomeAssistant,
     aioclient_mock: AiohttpClientMocker,
     enable_custom_integrations: None,
+    freezer,
 ) -> None:
     """Boot with real HA stores instead of the plugin's non-persistent registries."""
+    freezer.move_to("2026-12-01T10:05:00Z")
     # The fixture marks its empty entry manager as initialized. Start with a
     # fresh manager like Core, so repairs wait for linked entries to load.
     hass.config_entries = ConfigEntries(hass, {})
     assert await bootstrap.async_load_base_functionality(hass)
-    for url in VMA_URLS.values():
-        aioclient_mock.get(
-            url, json={"timestamp": "2026-12-01T10:05:00Z", "alerts": []}
+    production_time = (
+        "2026-12-01T10:04:59Z" if PHASE == "restart" else "2026-12-01T10:05:00Z"
+    )
+
+    async def production_feed(method, url, data):
+        return AiohttpClientMockResponse(
+            method, url, json={"timestamp": production_time, "alerts": []}
         )
+
+    aioclient_mock.get(VMA_URLS["production"], side_effect=production_feed)
+    aioclient_mock.get(
+        VMA_URLS["test"], json={"timestamp": "2026-12-01T10:05:00Z", "alerts": []}
+    )
     aioclient_mock.get(
         NEWS, json=[{"identifier": "release-test", "headline": "Fictional drill"}]
     )
@@ -145,6 +164,9 @@ async def test_installed_release(
     for reason in ("new", "updated", "removed"):
         for source in ("news", "notice"):
             hass.bus.async_listen(f"{DOMAIN}_{reason}_{source}", events.append)
+    for reason in ("new", "updated", "canceled", "missing", "expired", "translated"):
+        for prefix in ("", "test_"):
+            hass.bus.async_listen(f"{DOMAIN}_{prefix}{reason}_alert", events.append)
 
     dashboard = LovelaceStorage(hass, None)
     resources = ResourceStorageCollection(hass, dashboard)
@@ -230,6 +252,26 @@ async def test_installed_release(
     if not restored:
         saved = _identities(hass, entries)
 
+    if PHASE == "restart":
+        # The upgraded process accepted 10:05. An older empty SR response on
+        # the very first poll cannot establish an all-clear after a restart.
+        entry = next(e for e in entries if e.options["api_environment"] == "production")
+        coordinator = entry.runtime_data.vma_coordinator
+        assert not coordinator.last_update_success
+        assert coordinator.health.error == "older_snapshot"
+        for suffix in ("vma_count", "vma_active"):
+            entity_id = saved[entry.entry_id][f"{DOMAIN}_{entry.entry_id}_{suffix}"][1]
+            assert hass.states.is_state(entity_id, "unavailable")
+        assert hass.states.is_state(CUSTOM_IDS["test"], "0")
+        assert not events
+
+        # Let both SR coordinators poll again before reloading either entry.
+        production_time = "2026-12-01T10:06:00Z"
+        freezer.tick(timedelta(seconds=61))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert coordinator.last_update_success and coordinator.health.error is None
+
     for cycle in (1, 2):
         if cycle == 2:
             for entry in entries:
@@ -239,12 +281,12 @@ async def test_installed_release(
         assert Counter(
             str(call[1].with_query(None)) for call in aioclient_mock.mock_calls
         ) == {
-            **{url: cycle for url in VMA_URLS.values()},
+            **{url: cycle + (PHASE == "restart") for url in VMA_URLS.values()},
             NEWS: 2 * cycle,
             NOTICES: 2 * cycle,
         }
         assert not events, (
-            "Unchanged content must not replay during migration or reload"
+            "Unchanged content must not replay during migration, restart or reload"
         )
         for entry in entries:
             _check_entry(hass, entry, saved[entry.entry_id])

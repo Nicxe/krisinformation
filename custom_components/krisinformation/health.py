@@ -68,12 +68,12 @@ class VmaHealth(SourceHealth):
 
     older_snapshots: OlderSnapshots = field(default_factory=OlderSnapshots)
 
-    def older(self, lag_seconds: float, changed: bool) -> None:
+    def older(self, lag_seconds: float, changed: bool | None) -> None:
         stats = self.older_snapshots
         stats.total += 1
         stats.consecutive += 1
         stats.longest = max(stats.longest, stats.consecutive)
-        stats.different += int(changed)
+        stats.different += int(changed is True)
         stats.last_lag_seconds = lag_seconds
         stats.last_content_changed = changed
         self.failure("older_snapshot")

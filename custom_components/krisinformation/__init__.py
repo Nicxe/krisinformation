@@ -327,7 +327,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     remove_retries(hass, entry.entry_id)
     _remove_reminder(hass, entry)
     hass.data[_REMINDER_FAILURES].discard(entry.entry_id)
-    await RevisionHistory(hass, entry.entry_id, "", "").store.async_remove()
+    await RevisionHistory(hass, entry.entry_id, "", "").async_remove()
     await ContentEventTracker(hass, entry.entry_id).async_remove()
 
 
@@ -502,8 +502,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         self._incident_state: Dict[str, Dict[str, Any]] = {}
         self._events_initialized = False
         self._selected_languages: set[tuple[str, str]] = set()
-        self._source_timestamp: datetime | None = None
-        self._source_content: dict[str, tuple] = {}
+        self._source_content: dict[str, tuple] | None = None
 
         self._user_agent = self._compose_user_agent()
 
@@ -607,13 +606,13 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         try:
             timestamp, records = validate_feed(data, dt_util.utcnow())
             content = snapshot_content(records)
-            if (
-                self._source_timestamp is not None
-                and timestamp < self._source_timestamp
-            ):
+            previous = self._history.source_time
+            if previous is not None and timestamp < previous:
                 self.health.older(
-                    (self._source_timestamp - timestamp).total_seconds(),
-                    content != self._source_content,
+                    (previous - timestamp).total_seconds(),
+                    None
+                    if self._source_content is None
+                    else content != self._source_content,
                 )
                 raise UpdateFailed("VMA snapshot predates the last successful one")
             normalized = self._normalize_data({"alerts": records}, self._get_language())
@@ -626,7 +625,9 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         self._entry_guard.ensure_current(self)
         self.retry.success()
         self.health.success()
-        self._source_timestamp = timestamp
+        self._history.remember_time(
+            timestamp, content_changed=content != self._source_content
+        )
         self._source_content = content
         return result
 

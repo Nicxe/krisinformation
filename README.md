@@ -89,6 +89,8 @@ The order of `alerts` is not a priority or recency guarantee. Avoid using `alert
 
 A malformed VMA response or a source timestamp older than the last successful one makes both VMA entities unavailable. The integration keeps the previous snapshot for comparison. An unchanged source timestamp and a valid empty list are both allowed. Check for `unavailable` before using a zero count in an automation.
 
+The last accepted SR time follows the same entry, area and environment across reloads and normal restarts. If VMA is the only enabled source and the first response is older, Home Assistant retries setup. If another source works, it stays available while VMA recovers. [Storage and restart behavior](docs/compatibility.md) explains the limits after a power loss.
+
 News can include several days of history. An item in the list does not necessarily mean an emergency is ongoing. If one feed is down at startup, the other enabled feeds can still load. The affected entities remain unavailable until their source recovers. Home Assistant retries setup automatically if every enabled feed fails. Disabled news or notice feeds make no API requests.
 
 A problem loading saved article history starts a silent comparison in memory. Sensors can still update. Check local storage before reloading the entry, since changes while offline may be unavailable when history cannot be read.
@@ -100,7 +102,7 @@ News and notice items include text, dates, areas and links. Notices also include
 Download diagnostics from the integration entry under **Settings → Devices & services**. Under `data.sources`, check `enabled`, `environment` and `last_success` before using `count`. A failed request retains the last known count. An unknown count is null. Each source reports attempt, success and failure times in UTC since the entry loaded. These times stay out of entity attributes so unchanged polls do not generate state changes.
 
 - `older_snapshot` means SR supplied a timestamp older than the accepted response. Even an identical older response makes VMA unavailable. Recovery is automatic on the next valid current response. A repeated timestamp is valid.
-- VMA diagnostics under `older_snapshots` show the total, current and longest runs of older responses since the entry loaded. `different` counts those whose known CAP fields differed from the last accepted feed, across all languages. `last_lag_seconds` and `last_content_changed` describe the most recent rejected older response, even after recovery. They measure the difference between feeds, not the age or validity of a warning.
+- VMA diagnostics under `older_snapshots` show the total, current and longest runs of older responses since the entry loaded. `different` counts those whose known CAP fields differed from the last accepted feed, across all languages. `last_lag_seconds` and `last_content_changed` describe the most recent rejected older response, even after recovery. If only a stored time was available for that comparison, `last_content_changed` is null and `different` does not increase.
 - `rate_limited` or `unavailable` can include a `retry_at` deadline. This is the earliest permitted request. The actual poll may run later.
 - The VMA version fields and warning flag describe the last HTTP response. No warning text is copied. A false `storage_healthy` means content history may be incomplete on restart.
 
