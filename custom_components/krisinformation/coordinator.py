@@ -134,11 +134,13 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
         self._event_tracker = event_tracker
 
     async def _async_update_data(self) -> tuple[NewsItem, ...]:
+        self._entry_guard.ensure_current(self)
         if not _entry_option(self._entry, CONF_INCLUDE_NEWS, INCLUDE_NEWS_DEFAULT):
             if self._event_tracker:
                 await self._event_tracker.async_process(
                     "news", (), scope=_content_scope(self._entry, "news")
                 )
+            self._entry_guard.ensure_current(self)
             return ()
         self.retry.check()
         location = self._entry.data.get(CONF_MUNICIPALITY, MUNICIPALITY_DEFAULT)
@@ -152,9 +154,9 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
                 days=_entry_option(self._entry, CONF_NEWS_DAYS, NEWS_DEFAULT_DAYS),
             )
         except KrisinformationApiError as err:
+            self._entry_guard.ensure_current(self)
             raise _content_failure(err, self.health, self.retry) from None
-        if not self._entry_guard.current:
-            return self.data or ()
+        self._entry_guard.ensure_current(self)
         filtered = (
             item
             for item in items
@@ -170,8 +172,6 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
             )
         )
         filtered_items = tuple(filtered)
-        self.retry.success()
-        self.health.success()
         if self._event_tracker:
             await self._event_tracker.async_process(
                 "news",
@@ -179,6 +179,9 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
                 scope=_content_scope(self._entry, "news"),
                 unfiltered_ids=frozenset(item.identifier for item in items),
             )
+        self._entry_guard.ensure_current(self)
+        self.retry.success()
+        self.health.success()
         return filtered_items[
             : _entry_option(self._entry, CONF_MAX_ITEMS, MAX_ITEMS_DEFAULT)
         ]
@@ -211,6 +214,7 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
         self._event_tracker = event_tracker
 
     async def _async_update_data(self) -> tuple[NoticeItem, ...]:
+        self._entry_guard.ensure_current(self)
         if not _entry_option(
             self._entry, CONF_INCLUDE_NOTICES, INCLUDE_NOTICES_DEFAULT
         ):
@@ -218,6 +222,7 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
                 await self._event_tracker.async_process(
                     "notices", (), scope=_content_scope(self._entry, "notices")
                 )
+            self._entry_guard.ensure_current(self)
             return ()
         self.retry.check()
         location = self._entry.data.get(CONF_MUNICIPALITY, MUNICIPALITY_DEFAULT)
@@ -230,14 +235,14 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
                 all_counties=county_code is None,
             )
         except KrisinformationApiError as err:
+            self._entry_guard.ensure_current(self)
             raise _content_failure(err, self.health, self.retry) from None
         include_smhi_weather_warnings = _entry_option(
             self._entry,
             CONF_INCLUDE_SMHI_WEATHER_WARNINGS,
             INCLUDE_SMHI_WEATHER_WARNINGS_DEFAULT,
         )
-        if not self._entry_guard.current:
-            return self.data or ()
+        self._entry_guard.ensure_current(self)
         filtered = (
             item
             for item in items
@@ -254,8 +259,6 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
             and (include_smhi_weather_warnings or not item.is_smhi_weather_warning)
         )
         filtered_items = tuple(filtered)
-        self.retry.success()
-        self.health.success()
         if self._event_tracker:
             await self._event_tracker.async_process(
                 "notices",
@@ -263,6 +266,9 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
                 scope=_content_scope(self._entry, "notices"),
                 unfiltered_ids=frozenset(item.identifier for item in items),
             )
+        self._entry_guard.ensure_current(self)
+        self.retry.success()
+        self.health.success()
         return filtered_items[
             : _entry_option(self._entry, CONF_MAX_ITEMS, MAX_ITEMS_DEFAULT)
         ]

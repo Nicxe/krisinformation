@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import callback
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 if TYPE_CHECKING:
     from . import KrisinformationDataUpdateCoordinator
@@ -42,6 +43,14 @@ class EntryGuard:
     @callback
     def close(self) -> None:
         self._closed = True
+
+    def ensure_current(self, source: DataUpdateCoordinator) -> None:
+        """A discarded result must never mark a coordinator successfully refreshed."""
+        if not self.current:
+            # The old source is being replaced. Avoid logging a provider outage
+            # for a user edit, but still let Core handle an unsuccessful refresh.
+            source.last_update_success = False
+            raise UpdateFailed("Configuration changed during refresh") from None
 
     @property
     def current(self) -> bool:
