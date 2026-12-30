@@ -57,6 +57,63 @@ await withCardBrowser(async (page) => {
   assert.deepEqual(await counts(down), ['—', '—', '—', '—']);
   assert.equal(await down.locator('.filtered, .item-limit').count(), 0);
 
+  // A positive source with no usable rows must not look quiet or filtered.
+  const badge = (card, source) => card.locator(`.source-status[data-source="${source}"]`);
+  const unreadable = sampleHass();
+  for (const [source, id, key, headline] of [
+    ['vma', config.entity, 'alerts', 'Fictional drill'],
+    ['news', config.news_entity, 'items', 'Exercise timetable'],
+    ['notices', config.notices_entity, 'items', 'Training venue'],
+  ]) {
+    unreadable.states[id].attributes[key] = [{}];
+    const mixed = sampleHass();
+    const state = mixed.states[id];
+    const valid = state.attributes[key][0];
+    for (const invalid of [{}, null]) {
+      state.state = '2';
+      state.attributes[key] = [invalid, valid];
+      const card = await display({ max_items: 0 }, mixed);
+      assert.deepEqual(await card.locator(`.source-${source} .headline`).allTextContents(), [headline]);
+      assert.equal(await card.locator('.alert').count(), 3, 'healthy sources stay visible');
+      const warning = badge(card, source);
+      assert.equal(await warning.getAttribute('data-status'), 'partial');
+      assert.deepEqual(await counts(card), ['3', '1', '1', '1']);
+      assert.ok(await warning.isVisible());
+      assert.ok((await warning.locator('span:not(.environment, .checked)').innerText()).trim());
+    }
+  }
+  const unusable = await display({}, unreadable);
+  for (const source of ['vma', 'news', 'notices']) {
+    assert.equal(await badge(unusable, source).getAttribute('data-status'), 'invalid');
+    assert.match(await badge(unusable, source).innerText(), /invalid/i);
+  }
+  assert.deepEqual(await counts(unusable), ['—', '—', '—', '—']);
+  assert.equal(await unusable.locator('.alert, .filtered, .item-limit').count(), 0);
+
+  const binary = 'binary_sensor.local_active';
+  const flat = { identifier: 'old', headline: 'Legacy drill', area: 'Testby' };
+  const cap = { identifier: 'cap', info: [{ language: 'en', headline: 'CAP drill', area: 'Testby' }] };
+  for (const [entity, state, alerts, expected, rows] of [
+    [config.entity, '1', [{}], 'invalid', []],
+    [config.entity, '0', [], 'empty', []],
+    [binary, 'on', [{}], 'invalid', []],
+    [binary, 'off', [], 'empty', []],
+    [binary, 'on', [flat], 'available', ['Legacy drill']],
+    [binary, 'on', [cap], 'available', ['CAP drill']],
+  ]) {
+    const hass = sampleHass();
+    hass.states[entity] = { entity_id: entity, state, attributes: { alerts } };
+    const card = await display({ entity, max_items: 0 }, hass);
+    assert.equal(await badge(card, 'vma').getAttribute('data-status'), expected);
+    assert.deepEqual(await card.locator('.source-vma .headline').allTextContents(), rows);
+    assert.equal((await counts(card))[1], expected === 'invalid' ? '—' : String(rows.length));
+    if (expected !== 'available') continue;
+    const hidden = await display({ entity, filter_areas: ['Elsewhere'] }, hass);
+    assert.equal(await badge(hidden, 'vma').getAttribute('data-status'), 'available');
+    assert.deepEqual(await counts(hidden), ['0', '0', '0', '0']);
+    assert.ok(await hidden.locator('.filtered').isVisible());
+  }
+
   const multiple = sampleHass();
   const vma = multiple.states[config.entity];
   vma.state = '2';

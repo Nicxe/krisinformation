@@ -94,34 +94,23 @@ export class KrisinformationAlertCard extends LitElement {
     };
   }
 
-  _status(source) {
-    if (wrongSensor(this.hass, this.config, source)) return 'wrong_sensor';
-    return sourceStatus(this.hass?.states?.[sourceId(this.config, source)], source);
-  }
-
-  _alerts() {
+  _alerts(statuses = {}) {
     if (!this.hass || !this.config) return [];
-    const combined = [];
-    if (this._status('vma') === 'available') {
-      const stateObj = this.hass.states?.[this.config.entity];
-      const raw = stateObj ? stateObj.attributes?.alerts || [] : [];
-      combined.push(...normalizeCapAlerts(raw, this.hass.language || this.hass.locale?.language).map((item) => ({
-        ...item,
-        source_type: 'vma',
-        _entity_id: this.config.entity,
-      })));
-    }
-    if (this._status('news') === 'available') {
-      const stateObj = this.hass.states?.[this.config.news_entity];
-      const raw = stateObj ? stateObj.attributes?.items || [] : [];
-      combined.push(...normalizeContentItems(raw, 'news', this.config.news_entity, (key) => this._t(key)));
-    }
-    if (this._status('notices') === 'available') {
-      const stateObj = this.hass.states?.[this.config.notices_entity];
-      const raw = stateObj ? stateObj.attributes?.items || [] : [];
-      combined.push(...normalizeContentItems(raw, 'notices', this.config.notices_entity, (key) => this._t(key)));
-    }
-    return combined;
+    return this._configuredSources().flatMap((source) => {
+      const id = sourceId(this.config, source);
+      const state = this.hass.states?.[id];
+      statuses[source] = wrongSensor(this.hass, this.config, source)
+        ? 'wrong_sensor' : sourceStatus(state, source);
+      if (statuses[source] !== 'available') return [];
+      const raw = source === 'vma' ? state.attributes.alerts : state.attributes.items;
+      const rows = source === 'vma'
+        ? normalizeCapAlerts(raw, this.hass.language || this.hass.locale?.language)
+          .map((item) => ({ ...item, source_type: source, _entity_id: id }))
+        : normalizeContentItems(raw, source, id, (key) => this._t(key));
+      // Assess the same normalized rows we render, before user filters and limits.
+      if (rows.length < raw.length) statuses[source] = rows.length ? 'partial' : 'invalid';
+      return rows;
+    });
   }
 
   _configuredSources() {
@@ -146,7 +135,8 @@ export class KrisinformationAlertCard extends LitElement {
   }
 
   _feed() {
-    const alerts = this._alerts();
+    const statuses = {};
+    const alerts = this._alerts(statuses);
     const cfg = this.config || {};
     const sources = this._includedSources();
     const active = this._showSourceFilter() && sources.includes(this._activeSource)
@@ -184,7 +174,7 @@ export class KrisinformationAlertCard extends LitElement {
 
     const max = Number(cfg.max_items || 0);
     return {
-      sources, active, matches,
+      sources, active, matches, statuses,
       total: sorted.length,
       filteredOut: !sorted.length && alerts.some(inView),
       visible: max >= 1 ? sorted.slice(0, max) : sorted,
@@ -245,7 +235,7 @@ export class KrisinformationAlertCard extends LitElement {
       <ha-card header=${header}>
         ${this._actionError ? html`<div class="action-error" role="alert">${this._actionError}</div>` : null}
         <div class="source-statuses" role="status">
-          ${this._configuredSources().map((source) => this._sourceStatus(source))}
+          ${this._configuredSources().map((source) => this._sourceStatus(source, feed.statuses[source]))}
         </div>
         ${this._sourceFilterTemplate(feed)}
         ${alerts.length < feed.total
@@ -271,8 +261,7 @@ export class KrisinformationAlertCard extends LitElement {
     return ['test', 'production'].includes(value) ? value : 'unknown_environment';
   }
 
-  _sourceStatus(source) {
-    const status = this._status(source);
+  _sourceStatus(source, status) {
     const t = (key) => this._t(key);
     const success = status === 'wrong_sensor' ? null : this._health?.[sourceId(this.config, source)]?.last_success_at;
     const env = source === 'vma' && status !== 'wrong_sensor' ? this._environment(source) : null;
@@ -286,9 +275,9 @@ export class KrisinformationAlertCard extends LitElement {
     `;
   }
 
-  _sourceFilterTemplate({ sources, active, matches }) {
+  _sourceFilterTemplate({ sources, active, matches, statuses }) {
     if (!this._showSourceFilter()) return html``;
-    const readable = (source) => ['available', 'empty'].includes(this._status(source));
+    const readable = (source) => ['available', 'partial', 'empty'].includes(statuses[source]);
     const buttons = ['all', ...sources];
     return html`
       <nav class="source-filter" aria-label="${this._t('filter_by_source')}">
@@ -657,6 +646,7 @@ export class KrisinformationAlertCard extends LitElement {
     if (!previous || !this.hass) return true;
     if (this._dateProfileKey(previous) !== this._dateProfileKey() ||
         previous.user?.id !== this.hass.user?.id ||
+        previous.connection !== this.hass.connection ||
         Boolean(previous.callWS) !== Boolean(this.hass.callWS)) return true;
     // HA replaces state objects on changes. Skip normalization for unrelated updates.
     return this._configuredSources().some((source) => {
@@ -677,6 +667,7 @@ export class KrisinformationAlertCard extends LitElement {
         test: 'Test feed', production: 'Live feed', unknown_environment: 'Unknown environment',
         available: 'Available', empty: 'No items', missing: 'Sensor missing. Check card settings.',
         unavailable: 'Cannot check this feed', invalid: 'Invalid sensor data',
+        partial: 'Some items could not be displayed',
         filtered: 'No matches. Clear filters in card settings to see all items.',
         showing: 'Showing', of: 'of',
         configure: 'Choose a sensor in the card editor.',
@@ -707,6 +698,7 @@ export class KrisinformationAlertCard extends LitElement {
         test: 'Testflöde', production: 'Ordinarie flöde', unknown_environment: 'Okänd miljö',
         available: 'Tillgänglig', empty: 'Inga poster', missing: 'Sensorn saknas. Kontrollera kortets inställningar.',
         unavailable: 'Källan kan inte kontrolleras', invalid: 'Ogiltiga sensordata',
+        partial: 'Vissa poster kunde inte visas',
         filtered: 'Inga träffar. Rensa filtren i kortets inställningar för att visa alla poster.',
         showing: 'Visar', of: 'av',
         configure: 'Välj en sensor i kortets redigerare.',

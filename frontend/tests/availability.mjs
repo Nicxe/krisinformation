@@ -74,6 +74,70 @@ async function assertEnvironment(card, feed, message = feed) {
   assert.equal((await card.locator('.message-kind strong').first().textContent()).trim(), labels[message]);
 }
 
+async function checkReconnect(page) {
+  const pending = () => page.evaluate(() => window.pendingHealth.length);
+  const card = await pendingFeed(page, 'test');
+  await reply(card, null);
+  await page.clock.runFor(122000);
+  assert.equal(await pending(), 0, 'older backend stays quiet');
+  // Keep the user, registry and state references identical.
+  await card.evaluate(async (element) => {
+    const connection = new EventTarget();
+    window.healthListeners = new Set();
+    for (const [method, operation] of [['addEventListener', 'add'], ['removeEventListener', 'delete']]) {
+      connection[method] = (name, handler) => {
+        window.healthListeners[operation](handler);
+        EventTarget.prototype[method].call(connection, name, handler);
+      };
+    }
+    element.hass = { ...element.hass, connection };
+    await element.updateComplete;
+  });
+  assert.equal(await pending(), 1, 'a new connection retries the same ids');
+  await reply(card, 'test', 2025);
+  assert.match(await status(card).innerText(), /2025/);
+  const signal = (name) => card.evaluate(async (element, name) => {
+    element.hass.connection.dispatchEvent(new Event(name));
+    await element.updateComplete;
+  }, name);
+  await signal('disconnected');
+  assert.equal(await card.locator('.checked').count(), 0);
+  await page.clock.runFor(125000);
+  assert.equal(await pending(), 0);
+  await signal('ready');
+  assert.equal(await pending(), 1);
+  await signal('disconnected');
+  await page.evaluate(() => Object.defineProperty(document, 'hidden', { configurable: true, value: true }));
+  await signal('ready');
+  await page.clock.runFor(61000);
+  assert.equal(await pending(), 1, 'wait for a visible dashboard');
+  await page.evaluate(() => {
+    delete document.hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  assert.equal(await pending(), 2);
+  await reply(card, 'test');
+  await reply(card, null); // Unsupported result from the interrupted request.
+  assert.match(await status(card).innerText(), /2026/);
+  await page.clock.runFor(59999);
+  assert.equal(await pending(), 0);
+  await page.clock.runFor(10000);
+  assert.equal(await pending(), 1);
+  assert.match(await status(card).innerText(), /2026/);
+  await page.clock.runFor(1);
+  assert.equal(await card.locator('.checked').count(), 0, 'clear stale timestamps after ten seconds');
+  await page.clock.runFor(60000);
+  assert.equal(await pending(), 2, 'one retry on normal cadence');
+  await reply(card, 'test', 2027);
+  await reply(card, 'test', 2025);
+  assert.match(await status(card).innerText(), /2027/, 'ignore replies after timeout');
+  await page.clock.runFor(60000);
+  await card.evaluate((element) => element.remove());
+  assert.equal(await page.evaluate(() => window.healthListeners.size), 0);
+  await page.clock.runFor(130000);
+  assert.equal(await pending(), 1, 'no more requests after removal');
+}
+
 async function checkSourceFields(page) {
   const hass = sampleHass();
   const config = {
@@ -401,6 +465,7 @@ await withCardBrowser(async (page) => {
     }
   }
 
+  await checkReconnect(page);
   for (const [before, after] of [['test', 'production'], ['production', 'test']]) {
     for (const unavailable of [false, true]) {
       const current = await pendingFeed(page, before);
@@ -415,9 +480,10 @@ await withCardBrowser(async (page) => {
       await setFeed(current, after);
       await assertEnvironment(current, after);
       assert.equal(await current.locator('.checked').count(), 0, 'old check belongs to another feed');
-      await page.clock.fastForward(59000);
+      await page.clock.fastForward(9000);
       await assertEnvironment(current, after);
       await reply(current, after);
+      await page.clock.fastForward(50000);
       assert.match(await status(current).innerText(), /2026/);
     }
 

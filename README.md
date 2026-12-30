@@ -147,11 +147,15 @@ Grouping applies to the selected rows. Source groups appear in the order **VMA, 
 
 Each configured source has a status. An empty VMA feed means no active alerts matched the integration settings. A missing sensor, unavailable feed, unknown state, invalid data and a card filter with no matches have separate messages. Other working feeds remain visible. If the editor cannot identify one installation unambiguously, select the sensors yourself.
 
+If only some items are readable, the card shows them with a warning and counts only readable matches. A dash means the card cannot determine a count for that source.
+
 If you see **Wrong sensor**, check each field in the card editor. A sensor selected for both news and notices appears at most once. The card uses the source identified by Home Assistant, even if a filter hides it. If that information is missing and `filter_sources` allows only one of the two, the card uses that field. If both are allowed it uses News. Switching chips leaves the source and your saved settings intact.
 
 The VMA label distinguishes the test feed, live feed and an unknown environment. An exercise also has its own label. With details enabled, instructions stay visible when the row is collapsed. If there are no separate instructions the card displays the message. Times follow the Home Assistant profile and its selected time zone.
 
 **Last successful check** shows when the integration last fetched that source successfully. Item times describe the messages themselves. While the dashboard is open and visible, the card asks Home Assistant for in-memory timestamps about once per minute. This does not refresh the remote feeds or write to Recorder. Only readable, registered Krisinformation sensors qualify. If timestamps are unavailable, including with an older integration, the card still works from sensor states.
+
+The card clears old timestamps when the connection drops or a local check takes more than ten seconds. It checks again after reconnecting when the dashboard is visible.
 
 ### What the card looks like
 
