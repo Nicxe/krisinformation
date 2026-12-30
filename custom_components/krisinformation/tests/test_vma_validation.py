@@ -189,6 +189,85 @@ async def test_validity_uses_offsets_and_exclusive_expiry(
     _assert_states(vma_feed, count, active)
 
 
+@pytest.mark.parametrize("kind", ["Update", "Cancel"])
+@pytest.mark.parametrize("original", [False, True])
+async def test_future_replacement_never_means_missing(
+    vma_feed: VmaFeed, cap_alert: dict, freezer, kind: str, original: bool
+) -> None:
+    """SR is two seconds ahead and the replacement is still one second away."""
+    feed = vma_feed
+    feed.listen("krisinformation_missing_alert", "krisinformation_expired_alert")
+    await feed.start(snapshot(cap_alert))
+    replacement = followup(cap_alert, kind, "later", "2026-12-01T10:05:01Z")
+    items = [replacement, cap_alert] if original else [replacement]
+    await feed.poll(snapshot(*items, timestamp="2026-12-01T10:05:02Z"))
+    if original:
+        _assert_states(feed, "1", "on")
+    else:
+        _assert_invalid(feed)
+        assert feed.coordinator._history.source_time == datetime.fromisoformat(CAP_TIME)
+    assert feed.coordinator.data["alerts"][0]["identifier"] == cap_alert["identifier"]
+    assert not feed.events
+    now = "2026-12-01T10:06:00Z"
+    freezer.move_to(now)
+    for _ in range(2):
+        await feed.poll(snapshot(replacement, timestamp=now))
+    if kind == "Update":
+        _assert_states(feed, "1", "on")
+        expected = "updated"
+    else:
+        _assert_states(feed, "0", "off")
+        expected = "canceled"
+    assert [event.data["reason"] for event in feed.events] == [expected]
+
+
+@pytest.mark.parametrize("field", ["sent", "effective", "onset"])
+async def test_sole_future_update_protects_only_the_prior_incident(
+    vma_feed: VmaFeed, cap_alert: dict, field: str
+) -> None:
+    """No early action or false gap, even if a different warning is present."""
+    feed = vma_feed
+    feed.listen("krisinformation_missing_alert")
+    other = {**cap_alert, "identifier": "message-b", "incidents": "incident-b"}
+    update = followup(cap_alert, "Update", "later", "2026-12-01T10:04:00Z")
+    target = update if field == "sent" else update["info"][0]
+    target[field] = "2026-12-01T10:05:01Z"
+    await feed.start(snapshot(other, update))
+    _assert_states(feed, "1", "on")
+    await feed.poll(snapshot(other, cap_alert))
+    _assert_states(feed, "2", "on")
+    assert [event.data["reason"] for event in feed.events] == ["new"]
+    feed.events.clear()
+    await feed.poll(snapshot(other, update, timestamp="2026-12-01T10:05:02Z"))
+    _assert_invalid(feed)
+    await feed.poll(snapshot(other))
+    _assert_states(feed, "1", "on")
+    assert [event.data["reason"] for event in feed.events] == ["missing"]
+    await feed.poll(snapshot(other, update))
+    _assert_states(feed, "1", "on")
+    assert len(feed.events) == 1
+
+
+async def test_reload_during_future_cancel(
+    vma_feed: VmaFeed, cap_alert: dict, freezer
+) -> None:
+    """An unexpired checkpoint protects a reload without restoring sensor data."""
+    feed = vma_feed
+    await feed.start(snapshot(cap_alert))
+    cancel = followup(cap_alert, "Cancel", "closed", "2026-12-01T10:05:01Z")
+    response = snapshot(cancel, timestamp="2026-12-01T10:05:02Z")
+    feed.http.clear_requests()
+    feed.http.get(feed.url, json=response)
+    await feed.hass.config_entries.async_reload(feed.entry.entry_id)
+    await feed.hass.async_block_till_done()
+    assert feed.entry.state is ConfigEntryState.SETUP_RETRY
+    freezer.move_to(response["timestamp"])
+    assert await feed.hass.config_entries.async_reload(feed.entry.entry_id)
+    await feed.hass.async_block_till_done()
+    _assert_states(feed, "0", "off")
+    assert not feed.events
+
+
 async def test_snapshot_time_compares_instants_and_allows_extensions(
     vma_feed: VmaFeed, cap_alert: dict
 ) -> None:
