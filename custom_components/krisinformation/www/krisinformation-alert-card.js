@@ -719,6 +719,7 @@ function pickInfo(info, langPref) {
 var record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var nonempty = (value) => typeof value === "string" && value.trim().length > 0;
 var identifier = /^[a-z0-9_]+\.[a-z0-9_]+$/;
+var entityId = /^[a-z0-9]+(?:_[a-z0-9]+)*\.[a-z0-9]+(?:_[a-z0-9]+)*$/;
 var targetKeys = [
 	"entity_id",
 	"device_id",
@@ -729,11 +730,15 @@ var targetKeys = [
 function requireValid(value) {
 	if (!value) throw new TypeError("Invalid dashboard action");
 }
-function validateTarget(target) {
+function validateTarget(target, legacyData = false) {
 	requireValid(record(target) && Object.keys(target).length > 0);
 	for (const [key, value] of Object.entries(target)) {
-		const ids = Array.isArray(value) ? value : [value];
-		requireValid(targetKeys.includes(key) && ids.length && ids.every((id) => nonempty(id) && id === id.trim() && (key !== "entity_id" || identifier.test(id) || id === "all")));
+		const ids = legacyData && key === "entity_id" && typeof value === "string" && value.includes(",") ? value.split(",").map((part) => part.trim()) : Array.isArray(value) ? value : [value];
+		if (key === "entity_id" && value === "all") {
+			requireValid(Object.keys(target).length === 1);
+			continue;
+		}
+		requireValid(targetKeys.includes(key) && ids.length && ids.every((id) => nonempty(id) && id === id.trim() && (key !== "entity_id" || entityId.test(id))));
 	}
 }
 function targetedAction(action) {
@@ -786,7 +791,7 @@ function serviceCall(hass, action) {
 	if (target) {
 		validateTarget(target);
 		requireValid(Object.keys(embedded).length === 0);
-	} else if (Object.keys(embedded).length) validateTarget(embedded);
+	} else if (Object.keys(embedded).length) validateTarget(embedded, action.action === "call-service" && "service_data" in action);
 	else requireValid(record(description) && !description.target);
 	if (!description?.target) {
 		for (const key of targetKeys) if (description?.fields?.[key]?.required) requireValid(target?.[key] ?? embedded[key]);
