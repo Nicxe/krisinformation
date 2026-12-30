@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 import logging
 import re
 from typing import Any, Literal
@@ -31,6 +32,7 @@ from .runtime_data import EntryGuard
 
 ContentSource = Literal["news", "notices"]
 ContentItem = NewsItem | NoticeItem
+ContentDelivery = Callable[[], asyncio.Task[None] | None]
 _VERSION = 2
 _HISTORY = f"{DOMAIN}_content_history"
 _LOGGER = logging.getLogger(__name__)
@@ -166,7 +168,7 @@ class ContentEventTracker:
         if not self._writable:
             _LOGGER.warning("Cannot read content history, tracking changes in memory")
 
-    async def _async_save(self) -> None:
+    def _start_save(self) -> None:
         """Hand off an immutable-by-convention snapshot before the next yield."""
         if not self._writable:
             return
@@ -178,7 +180,11 @@ class ContentEventTracker:
             if entry is not None
             else self._hass.async_create_task(write, name, eager_start=True)
         )
-        await self._history.drain()
+
+    async def _async_finish_write(self) -> None:
+        """Serialize this delivery with further polls, unload and removal."""
+        async with self._history.lock:
+            await self._history.drain()
 
     async def _async_write(self, snapshot: dict[str, Any]) -> None:
         """Verify the write so a subsequent successful poll can retry it."""
@@ -223,7 +229,8 @@ class ContentEventTracker:
         async with self._history.access():
             while self._pending and self._active and hass.state is CoreState.running:
                 source, snapshot = self._pending.popitem()
-                await self._async_apply(source, *snapshot)
+                self._apply(source, *snapshot)
+                await self._history.drain()
 
     async def async_process(
         self,
@@ -233,8 +240,9 @@ class ContentEventTracker:
         scope: str,
         unfiltered_ids: frozenset[str] = frozenset(),
         commit: CALLBACK_TYPE | None = None,
-    ) -> None:
-        """Emit lifecycle events for one successful filtered snapshot."""
+        after_listeners: bool = False,
+    ) -> ContentDelivery | None:
+        """Wait for previous writes before publishing a new sensor result."""
         async with self._history.access():
             if not self._active or self._hass.is_stopping:
                 return
@@ -249,9 +257,29 @@ class ContentEventTracker:
             if self._hass.state is CoreState.running:
                 # A newer response can arrive as the started callback is scheduled.
                 self._pending.pop(source, None)
-                await self._async_apply(source, items, scope, unfiltered_ids, commit)
+                apply = partial(
+                    self._apply, source, items, scope, unfiltered_ids, commit
+                )
+                if after_listeners:
+                    # Core writes the returned data and notifies listeners in
+                    # this same loop turn, before a queued poll can run.
+                    return partial(self._deliver, apply)
+                apply()
+                await self._history.drain()
+        return None
 
-    async def _async_apply(
+    def _deliver(self, apply: CALLBACK_TYPE) -> asyncio.Task[None] | None:
+        """Commit synchronously after entity state writes, then drain independently."""
+        if not self._active or self._hass.state is not CoreState.running:
+            return None
+        apply()
+        if self._history.writer is None:
+            return None
+        return self._hass.async_create_task(
+            self._async_finish_write(), "Finish content delivery", eager_start=True
+        )
+
+    def _apply(
         self,
         source: ContentSource,
         items: tuple[ContentItem, ...],
@@ -259,7 +287,7 @@ class ContentEventTracker:
         unfiltered_ids: frozenset[str],
         commit: CALLBACK_TYPE | None,
     ) -> None:
-        """Compare and commit one snapshot under the shared history lock."""
+        """Compare and commit one snapshot without yielding to another poll."""
         # A canceled wait or discarded startup snapshot must leave no trace.
         # Commit even when fingerprints match, e.g. for a pending older edit.
         if commit is not None:
@@ -269,14 +297,14 @@ class ContentEventTracker:
         previous_source = self._state.get(source)
         if previous_source is None or previous_source["scope"] != scope:
             self._state[source] = snapshot
-            await self._async_save()
+            self._start_save()
             return
 
         previous: dict[str, str] = previous_source["items"]
         migrating = previous_source.get("version") != _VERSION
         if not migrating and current == previous:
             if self._history.save_failed:
-                await self._async_save()
+                self._start_save()
             return
 
         context = {
@@ -321,4 +349,4 @@ class ContentEventTracker:
             )
 
         self._state[source] = snapshot
-        await self._async_save()
+        self._start_save()
