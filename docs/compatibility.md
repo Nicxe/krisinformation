@@ -169,13 +169,18 @@ carry the previous message with `confirmed: false`. If a previously displayed
 fallback language remains valid in the feed, an inactive preferred translation
 can temporarily hide it on the sensor without repeating the announcement or
 reporting a disappearance. A translation can trigger its own event once it
-becomes valid. A genuine gap resets this comparison. An alternate language
+becomes valid. If multiple alternatives are offered without the requested language,
+a still valid selected fallback keeps priority over new alternatives.
+The current response supplies the displayed text.
+A genuine gap resets this comparison. An alternate language
 that was never selected does not extend the delivered alert's lifetime.
 When a fallback has been selected, the revision checkpoint includes a
 fingerprint of the language pair and whether the preferred translation was
-already seen. After reload, continuity requires the same incident, message,
-send time and a still valid, public fallback in the first accepted response.
-This also applies when the preferred language temporarily hides it. Older
+already seen. If the preferred language is then present alone, a separate
+fingerprint retains that selection without keeping the fallback active.
+After reload, continuity requires the same incident, message, send time and
+a valid public language in the first accepted response. A hidden fallback
+must itself still be present and valid to bridge a visibility gap. Older
 checkpoints without this optional marker do not imply prior delivery.
 A real gap clears the marker. It cannot restore an alert or its text.
 A transition through unavailable must not trigger a

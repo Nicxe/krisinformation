@@ -186,18 +186,21 @@ class RevisionHistory:
         self, preferred: str, fallbacks: dict[str, dict], selected: set[tuple[str, str]]
     ) -> None:
         """Bind continuity to the active revision, clearing it even on a short gap."""
+        selection = fallback_key(preferred, preferred)
         for incident, row in self.records.items():
+            # Never mutate a row that a concurrent Store write still owns.
+            clean = row.copy()
+            clean.pop("fallback", None)
+            clean.pop("preferred_seen", None)
+            clean.pop("selected_language", None)
+            seen = (incident, row["id"]) in selected
             if message := fallbacks.get(incident):
-                self.records[incident] = {
-                    **row,
-                    "fallback": fallback_key(preferred, message["info"]["language"]),
-                    "preferred_seen": (incident, row["id"]) in selected,
-                }
-            elif "fallback" in row:
-                # Never mutate a row that a concurrent Store write still owns.
-                clean = row.copy()
-                clean.pop("fallback")
-                clean.pop("preferred_seen", None)
+                clean["fallback"] = fallback_key(preferred, message["info"]["language"])
+                clean["preferred_seen"] = seen
+            elif seen:
+                # The preferred translation can remain present by itself.
+                clean["selected_language"] = selection
+            if clean != row:
                 self.records[incident] = clean
 
     async def async_save(self) -> None:

@@ -700,9 +700,8 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                     else content != self._source_content,
                 )
                 raise UpdateFailed("VMA snapshot predates the last successful one")
-            normalized = self._normalize_data({"alerts": records}, self._get_language())
             try:
-                result = self._process_snapshot(normalized, records=records)
+                result = self._process_snapshot(records=records)
             except FutureReplacement as err:
                 # The SR clock, incident history and listeners keep the last
                 # accepted snapshot. Only remember how long a Cancel must last.
@@ -739,7 +738,9 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         ):
             return False
         selected = resolve_incidents(
-            self._normalize_data({"alerts": records}, self._get_language()),
+            self._normalize_data(
+                {"alerts": records}, self._get_language(), self._fallbacks
+            ),
             statuses,
             now,
             self._history.records.copy(),
@@ -788,8 +789,17 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             self.last_update_success = False
 
     def _normalize_data(
-        self, raw: Dict[str, Any], language: str
+        self,
+        raw: Dict[str, Any],
+        language: str,
+        continuing: dict[str, dict] | None = None,
     ) -> List[Dict[str, Any]]:
+        # Prefer an already selected, still valid fallback over a newly
+        # inserted third language. Read the text only from the new response.
+        languages = {
+            message["identifier"]: message["info"]["language"]
+            for message in (continuing or {}).values()
+        }
         alerts = raw.get("alerts") or []
         normalized: List[Dict[str, Any]] = []
         for alert in alerts:
@@ -802,7 +812,19 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                     info_obj = i
                     break
             if info_obj is None and info_list:
-                info_obj = info_list[0]
+                prior = languages.get(alert.get("identifier"))
+                info_obj = (
+                    next(
+                        (
+                            block
+                            for block in info_list
+                            if block.get("language") == prior
+                        ),
+                        info_list[0],
+                    )
+                    if prior
+                    else info_list[0]
+                )
 
             area_list = info_obj.get("area") if info_obj else []
             resources = info_obj.get("resource") if info_obj else []
@@ -870,6 +892,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         candidates = {}
         seen = set()
         preferred = self._get_language()
+        selection = fallback_key(preferred, preferred)
         for record in records:
             if record["msgType"] not in {"Alert", "Update"}:
                 continue
@@ -878,14 +901,16 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                 row = self._history.records.get(incident)
                 if (
                     not row
-                    or not isinstance(row.get("fallback"), str)
                     or row["until"] <= now.timestamp()
                     or row["id"] != record["identifier"]
                     or row["kind"] != record["msgType"]
                     or row["sent"] != parse_time(record["sent"]).timestamp()
                 ):
                     continue
-                matches.setdefault(row["fallback"], []).append(incident)
+                if row.get("selected_language") == selection:
+                    seen.add((incident, record["identifier"]))
+                if isinstance(row.get("fallback"), str):
+                    matches.setdefault(row["fallback"], []).append(incident)
             if not matches:
                 continue
             for block in record["info"]:
@@ -905,7 +930,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         return candidates, seen
 
     def _process_snapshot(
-        self, messages: list[dict], *, records: list[dict] | None = None
+        self, messages: list[dict] | None = None, *, records: list[dict] | None = None
     ) -> dict[str, list[dict]]:
         """Use the same revisions for states and events, before display filters."""
         filters = self._get_filters()
@@ -917,6 +942,10 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         continuing = continuing_fallbacks(
             records or [], previous, filters["statuses"], now
         )
+        if messages is None:
+            messages = self._normalize_data(
+                {"alerts": records}, self._get_language(), continuing
+            )
         repeated_cancels: set[str] = set()
         current = resolve_incidents(
             messages,
@@ -929,10 +958,15 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             retention=multilingual_expiries(records or []),
         )
         expired_ids = {key for key, message in current.items() if expired(message, now)}
-        if seen:
-            self._selected_languages = {pair for pair in seen if pair[0] in continuing}
         for key in expired_ids:
             del current[key]
+        if seen:
+            # Only a live, matching incident can carry a prior delivery forward.
+            self._selected_languages = {
+                (key, message["identifier"])
+                for key, message in (continuing | current).items()
+                if (key, message["identifier"]) in seen
+            }
         active = []
         updates = []
         for message in current.values():

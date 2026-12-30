@@ -274,6 +274,8 @@ Sensors show what is available now. Events tell automations what changed. To rec
 | News | `krisinformation_new_news` | `krisinformation_updated_news` | `krisinformation_removed_news` |
 | Notices | `krisinformation_new_notice` | `krisinformation_updated_notice` | `krisinformation_removed_notice` |
 
+Keep at least one VMA entity enabled for scheduled VMA updates, even when your automation listens only to events. You can hide the entity from your dashboard. A listener on the event bus alone does not keep the feed polling.
+
 ### Match a particular installation
 
 All lifecycle events carry `config_entry_id`, `source` (`vma`, `news`, `notices`), `environment` (`production` or `test`), `identifier`, `incident_id` (null for content), `revision`, `reason` and `confirmed`. Test VMA has [separate event names](#try-the-sensors-and-card-with-srs-test-feed). The two content feeds always use `production`.

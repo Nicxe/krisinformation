@@ -348,3 +348,94 @@ async def test_fallback_survives_write_failure_in_same_process(
     await feed.poll(snapshot(english))
     _assert_display(feed, "en-US")
     assert [event.data["reason"] for event in feed.events] == ["new"]
+
+
+@pytest.mark.parametrize("preferred", ["sv-SE", "en-US"])
+@pytest.mark.parametrize("cold", [False, True])
+@pytest.mark.parametrize("overlap", [False, True])
+async def test_selected_language_survives_fallback_gap(
+    feed: VmaFeed, cap_alert: dict, preferred: str, cold: bool, overlap: bool
+) -> None:
+    """The selected language need not share every response with its fallback."""
+    english, _ = _variants(cap_alert)
+    selected, fallback = (
+        (cap_alert, english) if preferred == "sv-SE" else (english, cap_alert)
+    )
+    both = {**cap_alert, "info": [*fallback["info"], *selected["info"]]}
+    await feed.start(snapshot())
+    if preferred == "en-US":
+        feed.http.clear_requests()
+        feed.http.get(feed.url, json=snapshot())
+        feed.hass.config_entries.async_update_entry(
+            feed.entry, options={**feed.entry.options, "language": preferred}
+        )
+        await feed.hass.async_block_till_done()
+    for message in (fallback, both, selected):
+        await feed.poll(snapshot(message))
+    if overlap:
+        await feed.poll(snapshot(both))
+    _assert_display(feed, preferred)
+    assert [event.data["reason"] for event in feed.events] == ["new", "translated"]
+    await _restart(feed, snapshot(fallback), cold)
+    await feed.poll(snapshot(both))
+    _assert_display(feed, preferred)
+    assert [event.data["reason"] for event in feed.events] == ["new", "translated"]
+
+    # A true gap releases the delivery marker for the next incident period.
+    await feed.poll(snapshot())
+    await feed.poll(snapshot(fallback))
+    await feed.poll(snapshot(both))
+    assert [event.data["reason"] for event in feed.events[2:]] == [
+        "missing",
+        "new",
+        "translated",
+    ]
+
+
+async def test_first_translation_after_language_change(
+    feed: VmaFeed, cap_alert: dict
+) -> None:
+    """The saved selection for Swedish must not suppress a new English translation."""
+    english, _ = _variants(cap_alert)
+    await feed.start(snapshot(cap_alert))
+    feed.http.clear_requests()
+    feed.http.get(feed.url, json=snapshot(cap_alert))
+    feed.hass.config_entries.async_update_entry(
+        feed.entry, options={**feed.entry.options, "language": "en-US"}
+    )
+    await feed.hass.async_block_till_done()
+    await feed.poll(snapshot(english))
+    _assert_display(feed, "en-US")
+    assert [event.data["reason"] for event in feed.events] == ["translated"]
+
+
+@pytest.mark.parametrize("first, added", [("en-US", "fi-FI"), ("fi-FI", "en-US")])
+@pytest.mark.parametrize("restart", [False, True])
+async def test_continuous_fallback_survives_another_translation(
+    feed: VmaFeed, cap_alert: dict, first: str, added: str, restart: bool
+) -> None:
+    """An extra translation must not displace a still valid selected fallback."""
+    original = {**cap_alert["info"][0], "language": first}
+    extra = {**original, "language": added}
+    pending = {**cap_alert["info"][0], "effective": _START}
+    await feed.start(snapshot())
+    await feed.poll(snapshot({**cap_alert, "info": [original]}))
+    current = {**original, "description": "Revised wording."}
+    expanded = snapshot({**cap_alert, "info": [extra, current]})
+    if restart:
+        await _restart(feed, expanded, True)
+    else:
+        await feed.poll(expanded)
+    _assert_display(feed, first)
+    info = feed.coordinator.data["alerts"][0]["info"]
+    assert info["description"] == "Revised wording."
+    await feed.poll(snapshot({**cap_alert, "info": [pending, current]}))
+    _assert_display(feed, None)
+    await feed.poll(snapshot({**cap_alert, "info": [current]}))
+    _assert_display(feed, first)
+    assert [event.data["reason"] for event in feed.events] == ["new"]
+    await feed.poll(snapshot({**cap_alert, "info": [extra]}))
+    _assert_display(feed, added)
+    await feed.poll(snapshot(cap_alert))
+    _assert_display(feed, "sv-SE")
+    assert [event.data["reason"] for event in feed.events] == ["new", "translated"]
