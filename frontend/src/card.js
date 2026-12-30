@@ -2,7 +2,7 @@ import { LitElement, html } from 'lit';
 import { normalizeCapAlerts, normalizeContentItems } from './normalize.js';
 import { performAction } from './actions.js';
 import { RowGestures } from './gestures.js';
-import { HealthReader, sensorEnvironment, sourceFilter, sourceId, sourceStatus, wrongSensor } from './status.js';
+import { HealthReader, areaFilter, sensorEnvironment, sourceFilter, sourceId, sourceStatus, wrongSensor } from './status.js';
 import { migrateConfig, selectEntities } from './config.js';
 import { styles } from './styles.js';
 
@@ -149,7 +149,7 @@ export class KrisinformationAlertCard extends LitElement {
       ? this._activeSource : 'all';
     const inView = (item) => active === 'all' || active === item.source_type;
     const severities = (cfg.filter_severities || []).map((s) => String(s).toLowerCase());
-    const areas = (cfg.filter_areas || []).map((s) => String(s).toLowerCase());
+    const areas = areaFilter(cfg.filter_areas).map((s) => String(s).toLowerCase());
 
     // Counts describe what selecting each chip would show before the row limit.
     const matches = alerts.filter((item) => {

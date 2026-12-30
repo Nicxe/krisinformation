@@ -1,7 +1,7 @@
 import { LitElement, html, css } from 'lit';
 import { confirmByDefault } from './actions.js';
 import { migrateConfig } from './config.js';
-import { wrongFields } from './status.js';
+import { areaFilter, wrongFields } from './status.js';
 
 const editorText = {
   wrong_sensor: ['Wrong sensor. Check the source selected for', 'Fel sensor. Kontrollera vald källa för'],
@@ -72,6 +72,7 @@ export class KrisinformationAlertCardEditor extends LitElement {
   static properties = {
     hass: {},
     _config: {},
+    _areaDraft: { state: true },
   };
 
   static styles = css`
@@ -120,6 +121,10 @@ export class KrisinformationAlertCardEditor extends LitElement {
   `;
 
   setConfig(config) {
+    // Keep an unfinished row when HA echoes our other edits.
+    if (JSON.stringify(this._config?.filter_areas) !== JSON.stringify(config?.filter_areas)) {
+      this._areaDraft = undefined;
+    }
     this._config = migrateConfig(config);
   }
 
@@ -192,7 +197,7 @@ export class KrisinformationAlertCardEditor extends LitElement {
       date_format: this._config.date_format || 'locale',
       group_by: this._config.group_by || 'none',
       filter_severities: this._config.filter_severities || [],
-      filter_areas: Array.isArray(this._config.filter_areas) ? [...this._config.filter_areas] : [],
+      filter_areas: this._areaDraft ? [...this._areaDraft] : areaFilter(this._config.filter_areas),
       filter_sources: this._config.filter_sources || [],
       collapse_details: this._config.collapse_details !== undefined ? this._config.collapse_details : true,
       show_area: this._config.show_area !== undefined ? this._config.show_area : true,
@@ -281,24 +286,29 @@ export class KrisinformationAlertCardEditor extends LitElement {
   _valueChanged = (ev, displayed, schema) => {
     if (!this._config || !this.hass) return;
     const value = ev.detail?.value || {};
-    const next = { ...this._config };
+    const changes = {};
+    let editedAreas = false;
     for (const [name, field] of Object.entries(value)) {
       // ha-form can send its full data object for a single-field edit. Keep
       // absent fields absent and never apply defaults from the other form.
       if (schema && !schema.some((entry) => entry.name === name)) continue;
       if (displayed && JSON.stringify(displayed[name]) === JSON.stringify(field)) continue;
       if (name === 'filter_areas') {
-        if (field == null && !Object.hasOwn(this._config, name)) continue;
-        if (Array.isArray(field)) next.filter_areas = [...field];
-        else if (field == null) next.filter_areas = [];
-        else if (typeof field === 'string') {
-          // Compatibility with a single text input from the older form.
-          next.filter_areas = field.split(',').map((s) => s.trim()).filter(Boolean);
+        if (field != null && typeof field !== 'string' && !Array.isArray(field)) continue;
+        editedAreas = true;
+        // Only the legacy single text input splits on commas.
+        const values = typeof field === 'string' ? field.split(',').map((s) => s.trim()) : field;
+        const areas = areaFilter(values);
+        this._areaDraft = Array.isArray(field) && areas.length !== field.length ? [...field] : undefined;
+        if (JSON.stringify(areas) !== JSON.stringify(this._config.filter_areas ?? [])) {
+          changes.filter_areas = areas;
         }
       } else {
-        next[name] = field;
+        changes[name] = field;
       }
     }
+    if (editedAreas && !Object.keys(changes).length) return;
+    const next = { ...this._config, ...changes };
     this._config = next;
     this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: next } }));
   };
