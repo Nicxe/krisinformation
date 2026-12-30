@@ -134,8 +134,9 @@ async def test_invalid_time_in_second_language(
 
 
 @pytest.mark.parametrize("language", ["sv-SE", "en-US"])
+@pytest.mark.parametrize("explicit_start", [False, True])
 async def test_inverted_validity_preserves_original_revision(
-    vma_feed: VmaFeed, cap_alert: dict, language: str
+    vma_feed: VmaFeed, cap_alert: dict, language: str, explicit_start: bool
 ) -> None:
     """A bad Update cannot expire A, consume B or advance the SR clock."""
     feed = vma_feed
@@ -148,9 +149,11 @@ async def test_inverted_validity_preserves_original_revision(
     bad = {
         **update["info"][0],
         "language": language,
-        "effective": "2026-12-01T10:04:00Z",
-        "expires": "2026-12-01T11:03:00+01:00",
+        "expires": "2026-12-01T11:01:00+01:00",
     }
+    if explicit_start:
+        bad["expires"] = "2026-12-01T11:03:00+01:00"
+        bad["effective"] = "2026-12-01T10:04:00Z"
     if language == "sv-SE":
         update["info"] = [bad]
     else:
@@ -187,6 +190,16 @@ async def test_validity_uses_offsets_and_exclusive_expiry(
     )
     await vma_feed.start(snapshot(cap_alert))
     _assert_states(vma_feed, count, active)
+
+
+@pytest.mark.parametrize("effective", [None, "2026-12-01T09:59:00Z"])
+async def test_historical_period_can_end_at_sent(
+    vma_feed: VmaFeed, cap_alert: dict, effective: str | None
+) -> None:
+    """An explicit earlier start or a zero duration is valid but no longer active."""
+    cap_alert["info"][0].update(effective=effective, expires="2026-12-01T10:00:00Z")
+    await vma_feed.start(snapshot(cap_alert))
+    _assert_states(vma_feed, "0", "off")
 
 
 @pytest.mark.parametrize("kind", ["Update", "Cancel"])

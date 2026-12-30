@@ -44,7 +44,7 @@ def _optional_text(record: dict, *keys: str) -> None:
             raise InvalidFeed(f"Invalid {key}")
 
 
-def _validate_info(info: dict) -> None:
+def _validate_info(info: dict, sent: datetime) -> None:
     for key in (
         "language",
         "event",
@@ -56,7 +56,9 @@ def _validate_info(info: dict) -> None:
     ):
         _text(info, key)
     expires = parse_time(info.get("expires"))
-    if info.get("effective") is not None and parse_time(info["effective"]) > expires:
+    # CAP 1.2 section 3.2.2 defaults an omitted effective time to sent.
+    start = parse_time(info["effective"]) if info.get("effective") is not None else sent
+    if start > expires:
         raise InvalidFeed("VMA validity starts after expiry")
     # Onset describes the expected event, which can occur after this notice.
     if info.get("onset") is not None:
@@ -89,7 +91,7 @@ def _validate_info(info: dict) -> None:
 def _validate_message(message: dict) -> None:
     for key in ("identifier", "sender", "incidents"):
         _text(message, key)
-    parse_time(message.get("sent"))
+    sent = parse_time(message.get("sent"))
     _optional_text(message, "references", "note")
     if _text(message, "status") not in {
         "Actual",
@@ -111,7 +113,7 @@ def _validate_message(message: dict) -> None:
     if not blocks and kind in {"Alert", "Update"}:
         raise InvalidFeed("Missing alert information")
     for block in blocks:
-        _validate_info(block)
+        _validate_info(block, sent)
 
 
 _HEADER_FIELDS = (
