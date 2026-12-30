@@ -964,6 +964,9 @@ var fields = {
 	notices: "notices_entity"
 };
 var sourceId = (config, source) => config?.[fields[source]];
+function areaFilter(values) {
+	return Array.isArray(values) ? values.filter((name) => String(name ?? "").trim()) : [];
+}
 function sourceFilter(config) {
 	return Array.isArray(config?.filter_sources) ? config.filter_sources.map((value) => String(value).toLowerCase()) : [];
 }
@@ -1580,7 +1583,7 @@ var KrisinformationAlertCard = class extends i {
 		const active = this._showSourceFilter() && sources.includes(this._activeSource) ? this._activeSource : "all";
 		const inView = (item) => active === "all" || active === item.source_type;
 		const severities = (cfg.filter_severities || []).map((s) => String(s).toLowerCase());
-		const areas = (cfg.filter_areas || []).map((s) => String(s).toLowerCase());
+		const areas = areaFilter(cfg.filter_areas).map((s) => String(s).toLowerCase());
 		const matches = alerts.filter((item) => {
 			const area = String(item.area || item.areas || "").toLowerCase();
 			return sources.includes(item.source_type) && (!severities.length || severities.includes(item.severity.toLowerCase())) && (!areas.length || areas.some((name) => area.includes(name)));
@@ -2280,7 +2283,8 @@ var editorText = {
 var KrisinformationAlertCardEditor = class extends i {
 	static properties = {
 		hass: {},
-		_config: {}
+		_config: {},
+		_areaDraft: { state: true }
 	};
 	static styles = i$3`
     .container { padding: 8px 0 0 0; }
@@ -2327,6 +2331,7 @@ var KrisinformationAlertCardEditor = class extends i {
     }
   `;
 	setConfig(config) {
+		if (JSON.stringify(this._config?.filter_areas) !== JSON.stringify(config?.filter_areas)) this._areaDraft = void 0;
 		this._config = migrateConfig(config);
 	}
 	render() {
@@ -2498,7 +2503,7 @@ var KrisinformationAlertCardEditor = class extends i {
 			date_format: this._config.date_format || "locale",
 			group_by: this._config.group_by || "none",
 			filter_severities: this._config.filter_severities || [],
-			filter_areas: Array.isArray(this._config.filter_areas) ? [...this._config.filter_areas] : [],
+			filter_areas: this._areaDraft ? [...this._areaDraft] : areaFilter(this._config.filter_areas),
 			filter_sources: this._config.filter_sources || [],
 			collapse_details: this._config.collapse_details !== void 0 ? this._config.collapse_details : true,
 			show_area: this._config.show_area !== void 0 ? this._config.show_area : true,
@@ -2583,17 +2588,24 @@ var KrisinformationAlertCardEditor = class extends i {
 	_valueChanged = (ev, displayed, schema) => {
 		if (!this._config || !this.hass) return;
 		const value = ev.detail?.value || {};
-		const next = { ...this._config };
+		const changes = {};
+		let editedAreas = false;
 		for (const [name, field] of Object.entries(value)) {
 			if (schema && !schema.some((entry) => entry.name === name)) continue;
 			if (displayed && JSON.stringify(displayed[name]) === JSON.stringify(field)) continue;
 			if (name === "filter_areas") {
-				if (field == null && !Object.hasOwn(this._config, name)) continue;
-				if (Array.isArray(field)) next.filter_areas = [...field];
-				else if (field == null) next.filter_areas = [];
-				else if (typeof field === "string") next.filter_areas = field.split(",").map((s) => s.trim()).filter(Boolean);
-			} else next[name] = field;
+				if (field != null && typeof field !== "string" && !Array.isArray(field)) continue;
+				editedAreas = true;
+				const areas = areaFilter(typeof field === "string" ? field.split(",").map((s) => s.trim()) : field);
+				this._areaDraft = Array.isArray(field) && areas.length !== field.length ? [...field] : void 0;
+				if (JSON.stringify(areas) !== JSON.stringify(this._config.filter_areas ?? [])) changes.filter_areas = areas;
+			} else changes[name] = field;
 		}
+		if (editedAreas && !Object.keys(changes).length) return;
+		const next = {
+			...this._config,
+			...changes
+		};
 		this._config = next;
 		this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: next } }));
 	};

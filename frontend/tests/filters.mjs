@@ -45,6 +45,15 @@ await withCardBrowser(async (page) => {
   assert.deepEqual(await counts(empty), ['0', '0', '0', '0']);
   assert.equal(await limit(empty).count(), 0);
   assert.match(await empty.locator('.filtered').innerText(), /clear/i);
+  for (const [filter_areas, totals, labels] of [
+    [['Testby', ''], ['1', '1', '0', '0'], ['Fictional drill']],
+    [['Elsewhere', '   ', null], ['0', '0', '0', '0'], []],
+    [['', '  '], ['3', '1', '1', '1'], ['Fictional drill']],
+  ]) {
+    const saved = await display({ ...preferred, filter_areas });
+    assert.deepEqual(await counts(saved), totals);
+    assert.deepEqual(await titles(saved), labels);
+  }
   const broken = sampleHass();
   broken.language = 'sv';
   broken.states[config.entity].state = 'unavailable';
@@ -154,6 +163,41 @@ await withCardBrowser(async (page) => {
     double_tap_action: {},
   };
   const all = ['Fictional drill', 'Exercise timetable', 'Training venue'];
+  // The multi-value selector emits a trailing blank when the user presses
+  // Enter. Keep it editable locally while other fields and HA update.
+  const draft = await page.evaluate(async ({ tag, config, hass }) => {
+    const editor = await customElements.get(tag).getConfigElement();
+    editor.setConfig({ ...config, filter_areas: ['Elsewhere'] });
+    editor.hass = hass;
+    document.body.replaceChildren(editor);
+    await editor.updateComplete;
+    const form = editor.shadowRoot.querySelector('ha-form');
+    const changes = [];
+    editor.addEventListener('config-changed', ({ detail }) => {
+      changes.push(detail.config);
+      editor.setConfig(structuredClone(detail.config));
+    });
+    const send = async (patch) => {
+      form.dispatchEvent(new CustomEvent('value-changed', {
+        detail: { value: { ...structuredClone(form.data), ...patch } },
+      }));
+      await editor.updateComplete;
+      return form.data.filter_areas;
+    };
+    const added = await send({ filter_areas: ['Elsewhere', ''] });
+    const renamed = await send({ title: 'Edited title' });
+    await send({ filter_areas: ['Elsewhere', '    '] });
+    await send({ filter_areas: ['Elsewhere', 'Testby, South', ''] });
+    await send({ filter_areas: [] });
+    return { added, renamed, changes };
+  }, { tag, config, hass: sampleHass() });
+  assert.deepEqual(draft.added, ['Elsewhere', '']);
+  assert.deepEqual(draft.renamed, draft.added);
+  assert.deepEqual(draft.changes.map((item) => item.filter_areas),
+    [['Elsewhere'], ['Elsewhere', 'Testby, South'], []]);
+  const reopenedDraft = await edit(draft.changes[0], { title: 'Reopened' });
+  assert.deepEqual(reopenedDraft.displayed, ['Elsewhere']);
+  assert.deepEqual(await titles(await mountCard(page, reopenedDraft.updated)), []);
   for (const [areas, expected] of [
     [['Testby, South'], []],
     [['Testby', 'South'], ['Fictional drill']],

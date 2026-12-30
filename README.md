@@ -172,7 +172,7 @@ These screenshots use fictional data. The first shows all three sources with det
 
 - **At setup**, choose the municipality or county that supplies your sensors. For example, Lund selects local VMA messages and county-level content for Skåne. A minimum VMA severity of **Severe** includes **Severe** and **Extreme** in the sensors. The test feed replaces live VMA messages. It uses separate events, but sensor state automations can still run. Alerts with unknown severity remain visible because they cannot be ranked safely.
 - **On the card**, leave a filter empty to include all values. The area filter matches part of the area text already in the sensors, so entering `Lund` can hide items labelled only `Skåne`. News and notices use **Unknown** for severity. Include it when filtering if you want to keep those sources visible.
-- **In the area filter**, add one value per area. A comma inside a name stays part of that value. In YAML, `filter_areas: ["Testby, South"]` matches one phrase, while `filter_areas: ["Testby", "South"]` matches either part.
+- **In the area filter**, add one value per area. Empty rows are ignored. Remove all values to show every area. A comma inside a name stays part of that value. In YAML, `filter_areas: ["Testby, South"]` matches one phrase, while `filter_areas: ["Testby", "South"]` matches either part.
 - **Under Fields and order**, use the switches to choose which fields appear. Move a field below the **Details** line to put it in the expandable part of each item.
 
 Consecutive items have a consistent 8-pixel gap, including items inside the same group. Advanced themes or card styling can override this through the `--kris-alert-item-gap` CSS variable.

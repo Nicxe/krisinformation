@@ -2,6 +2,12 @@ const fields = { vma: 'entity', news: 'news_entity', notices: 'notices_entity' }
 
 export const sourceId = (config, source) => config?.[fields[source]];
 
+// Preserve punctuation and spacing in saved names. A blank selector row
+// is an editor draft and would match every area as an empty substring.
+export function areaFilter(values) {
+  return Array.isArray(values) ? values.filter((name) => String(name ?? '').trim()) : [];
+}
+
 export function sourceFilter(config) {
   return Array.isArray(config?.filter_sources)
     ? config.filter_sources.map((value) => String(value).toLowerCase())
