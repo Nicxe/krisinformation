@@ -153,3 +153,89 @@ async def test_deferred_compaction(
     assert sorted(row["id"] for row in rows) == ["future-0", "future-0", "next", "next"]
     assert "private test text" not in str(data)
     assert not vma_feed.events
+
+
+@pytest.mark.parametrize("start", ["sent", "effective", "onset"])
+@pytest.mark.parametrize("reload_before_cancel", [False, True])
+async def test_sole_future_update_then_cancel(
+    vma_feed: VmaFeed, cap_alert: dict, freezer, start: str, reload_before_cancel: bool
+) -> None:
+    """Preserve only A's future cutoff, never publish the incomplete response."""
+    feed = vma_feed
+    feed.listen("krisinformation_missing_alert", "krisinformation_expired_alert")
+    await feed.start(snapshot(cap_alert))
+    history = feed.coordinator._history
+    before = history.records.copy()
+    previous_time = history.source_time
+    update = followup(cap_alert, "Update", "next", "2026-12-01T10:05:30Z")
+    update["incidents"] = "incident-a incident-b"
+    info = update["info"][0]
+    info["expires"] = _END
+    if start == "sent":
+        update["sent"] = "2026-12-01T10:06:01Z"
+    else:
+        info[start] = _START
+    now = "2026-12-01T10:06:00Z"
+    freezer.move_to(now)
+    await feed.poll(snapshot(update, timestamp="2026-12-01T10:06:02Z"))
+    assert not feed.coordinator.last_update_success
+    assert history.records == before and history.source_time == previous_time
+    assert [key.split()[0] for key in history.deferred] == ["incident-a"]
+    assert not feed.events
+
+    if reload_before_cancel:
+        assert await feed.hass.config_entries.async_unload(feed.entry.entry_id)
+        await feed.hass.async_block_till_done()
+        feed.hass.data.pop(f"{DOMAIN}_vma_history")
+        feed.http.clear_requests()
+        feed.http.get(feed.url, json=snapshot(cap_alert, timestamp=now))
+        assert await feed.hass.config_entries.async_setup(feed.entry.entry_id)
+        await feed.hass.async_block_till_done()
+        _assert_active(feed, "incident-a")
+
+    cancel = followup(update, "Cancel", "closed", "2026-12-01T10:06:30Z")
+    cancel["incidents"] = "incident-a"
+    now = "2026-12-01T10:07:00Z"
+    freezer.move_to(now)
+    await feed.poll(snapshot(cancel, timestamp=now))
+    _assert_active(feed)
+    assert _events(feed) == [("canceled", "incident-a")]
+    for now in ("2026-12-02T10:07:00Z", _START):
+        freezer.move_to(now)
+        await feed.poll(snapshot(update, timestamp=now))
+    _assert_active(feed, "incident-b")
+    assert _events(feed) == [("canceled", "incident-a"), ("updated", "incident-b")]
+    fresh = followup(update, "Update", "newer", _START)
+    fresh["incidents"] = "incident-a"
+    await feed.poll(snapshot(fresh, update, timestamp=_START))
+    _assert_active(feed, "incident-a", "incident-b")
+    assert _events(feed)[-1] == ("updated", "incident-a")
+
+
+@pytest.mark.parametrize("retained", ["incident-a", "incident-b"])
+async def test_shared_future_update_with_one_original(
+    vma_feed: VmaFeed, cap_alert: dict, freezer, retained: str
+) -> None:
+    """A missing original rejects the response for both active incidents."""
+    feed = vma_feed
+    other = {**cap_alert, "identifier": "message-b", "incidents": "incident-b"}
+    await feed.start(snapshot(cap_alert, other))
+    _assert_active(feed, "incident-a", "incident-b")
+    update = followup(cap_alert, "Update", "next", "2026-12-01T10:06:01Z")
+    update["incidents"] = "incident-a incident-b"
+    update["references"] += f" {other['sender']},{other['identifier']},{other['sent']}"
+    update["info"][0]["expires"] = _END
+    freezer.move_to("2026-12-01T10:06:00Z")
+    original = cap_alert if retained == "incident-a" else other
+    await feed.poll(snapshot(original, update, timestamp="2026-12-01T10:06:02Z"))
+    assert not feed.coordinator.last_update_success
+    assert not feed.events
+    cancel = followup(update, "Cancel", "closed", "2026-12-01T10:06:30Z")
+    now = "2026-12-01T10:07:00Z"
+    freezer.move_to(now)
+    await feed.poll(snapshot(cancel, timestamp=now))
+    _assert_active(feed)
+    freezer.move_to(_START)
+    await feed.poll(snapshot(update, timestamp=_START))
+    _assert_active(feed)
+    assert _events(feed) == [("canceled", "incident-a"), ("canceled", "incident-b")]
