@@ -26,7 +26,7 @@ from custom_components.krisinformation.const import (
 from custom_components.krisinformation.helpers import news_unique_id, notices_unique_id
 from custom_components.krisinformation.revision_history import RevisionHistory
 
-from .cap import CAP_TIME
+from .cap import CAP_TIME, VmaFeed, followup, snapshot
 
 
 @pytest.fixture
@@ -188,11 +188,14 @@ async def test_failed_hourly_clock_write_retries_unchanged_time(
     assert len(attempts) == 1
     assert await store.async_load() == initial
     assert history.source_time == later
+    assert not history.source_time_storage_healthy
+    assert history.revision_storage_healthy
 
     history.remember_time(later, content_changed=False)
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert list((await store.async_load()).values()) == [later.isoformat()]
+    assert history.source_time_storage_healthy
     await history.async_close()
     assert len(attempts) == 2
 
@@ -252,3 +255,51 @@ async def test_newer_clock_during_inflight_write(
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert writes == [[start.isoformat()], [later.isoformat()]]
+
+
+async def test_newer_cancellation_during_revision_save(
+    vma_feed: VmaFeed, cap_alert: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the latest boundary if another arrival races a slow disk write."""
+    feed = vma_feed
+    await feed.start(snapshot())
+    history = feed.coordinator._history
+    started = asyncio.Event()
+    release = asyncio.Event()
+    save = history.store.async_save
+    writes = []
+
+    async def delayed(groups):
+        writes.append(groups[history._scope]["incident-a"]["kind"])
+        if len(writes) == 1:
+            started.set()
+            await release.wait()
+        await save(groups)
+
+    monkeypatch.setattr(history.store, "async_save", delayed)
+    feed.http.clear_requests()
+    feed.http.get(feed.url, json=snapshot(cap_alert))
+    cancel = followup(cap_alert, "Cancel", "closed", "2026-12-01T10:04:00Z")
+    try:
+        async with asyncio.timeout(3):
+            await feed.coordinator.async_refresh()
+            await started.wait()
+            feed.http.clear_requests()
+            feed.http.get(feed.url, json=snapshot(cancel))
+            await feed.coordinator.async_refresh()
+            assert history.records["incident-a"]["kind"] == "Cancel"
+            assert writes == ["Alert"]
+    finally:
+        release.set()
+    await feed.hass.async_block_till_done()
+    assert writes == ["Alert", "Cancel"]
+    stored = await history.store.async_load()
+    assert stored[history._scope]["incident-a"]["kind"] == "Cancel"
+    assert [event.data["reason"] for event in feed.events] == ["new", "canceled"]
+    assert history.revision_storage_healthy
+    await feed.hass.config_entries.async_remove(feed.entry.entry_id)
+    await feed.hass.async_block_till_done()
+    assert await history.store.async_load() is None
+    removed = RevisionHistory(feed.hass, feed.entry.entry_id, "production", "Stockholm")
+    await removed.async_load()
+    assert not removed.records

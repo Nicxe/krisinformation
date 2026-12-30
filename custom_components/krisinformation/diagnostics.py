@@ -81,7 +81,15 @@ async def async_get_config_entry_diagnostics(
             "api_version": health.api_version,
             "latest_api_version": health.latest_api_version,
             "api_warning": health.api_warning,
-            **({"older_snapshots": asdict(health.older_snapshots)} if vma else {}),
+            **(
+                {
+                    "older_snapshots": asdict(health.older_snapshots),
+                    "revision_storage_healthy": coordinator._history.revision_storage_healthy,
+                    "source_time_storage_healthy": coordinator._history.source_time_storage_healthy,
+                }
+                if vma
+                else {}
+            ),
         }
 
     return {

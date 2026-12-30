@@ -63,6 +63,8 @@ class _EntryHistory:
     """Keep the two independent store locks across coordinator replacement."""
 
     times: dict[str, datetime] = field(default_factory=dict)
+    revisions: dict[str, dict] = field(default_factory=dict)
+    revision_error: bool = False
     revisions_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     time_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -97,7 +99,18 @@ class RevisionHistory:
         self._saved: dict[str, dict] = {}
         self._lock = self._entry.revisions_lock
         self._writable = False
-        self._failed = False
+        self._saving = False
+        self._retry_after = 0.0
+
+    @property
+    def revision_storage_healthy(self) -> bool:
+        """Report whether revision history can be read and checkpointed."""
+        return self._writable and not self._entry.revision_error
+
+    @property
+    def source_time_storage_healthy(self) -> bool:
+        """Report clock storage independently of revisions and content."""
+        return self._time_writable and not self._time_failures
 
     async def async_load(self) -> None:
         # Unload can time out before the previous entry task has finished.
@@ -138,40 +151,78 @@ class RevisionHistory:
                 ):
                     raise ValueError
                 self._saved = data
-                self.records = dict(data.get(self._scope, {}))
+                # Memory may contain a newer cancellation whose write failed.
+                # Recover any previously unreadable scopes without discarding it.
+                for scope, group in data.items():
+                    known = self._entry.revisions.setdefault(scope, {})
+                    for key, row in group.items():
+                        prior = known.get(key)
+                        if prior is None or row["sent"] > prior["sent"]:
+                            known[key] = row
+                        elif row["sent"] == prior["sent"] and row["kind"] == "Cancel":
+                            known[key] = {
+                                **row,
+                                "until": max(row["until"], prior["until"]),
+                            }
             self._writable = True
         except _STORE_ERRORS:
-            _LOGGER.warning("Cannot read VMA revision history, using memory only")
+            if not self._entry.revision_error:
+                _LOGGER.warning("Cannot read VMA revision history, using memory only")
+            self._entry.revision_error = True
+        self.records = dict(self._entry.revisions.get(self._scope, {}))
 
     async def async_save(self) -> None:
-        if not self._writable:
+        """Retain the latest accepted boundaries even when disk is unavailable."""
+        now = dt_util.utcnow().timestamp()
+        groups = {**self._entry.revisions, self._scope: self.records.copy()}
+        for key, group in list(groups.items()):
+            active = {k: v for k, v in group.items() if v["until"] > now}
+            if active:
+                groups[key] = active
+            else:
+                del groups[key]
+        changed = groups != self._entry.revisions
+        if changed:
+            self._entry.revisions = groups
+        if not self._writable or self._saving:
+            return
+        if not changed and now < self._retry_after:
             return
         async with self._lock:
-            now = dt_util.utcnow().timestamp()
-            groups = {**self._saved, self._scope: self.records.copy()}
-            for key, group in list(groups.items()):
-                active = {k: v for k, v in group.items() if v["until"] > now}
-                if active:
-                    groups[key] = active
-                else:
-                    del groups[key]
-            if groups == self._saved and not self._failed:
-                return
+            self._saving = True
             try:
-                await self.store.async_save(groups)
-                if await self.store.async_load() != groups:
-                    raise OSError
-            except _STORE_ERRORS:
-                if not self._failed:
-                    _LOGGER.warning(
-                        "Cannot save VMA revision history, retrying on next update"
-                    )
-                self._failed = True
+                # Coalesce concurrent polls into a single follow-up snapshot.
+                while True:
+                    pending = self._entry.revisions
+                    await self._async_write_revisions(pending)
+                    if pending is self._entry.revisions:
+                        break
+            finally:
+                self._saving = False
+
+    async def _async_write_revisions(self, groups: dict[str, dict]) -> None:
+        if groups == self._saved and not self._entry.revision_error:
+            return
+        try:
+            await self.store.async_save(groups)
+            if self._hass.state is CoreState.stopping:
                 return
-            if self._failed:
-                _LOGGER.info("VMA revision history storage recovered")
-            self._failed = False
-            self._saved = groups
+            if await self.store.async_load() != groups:
+                raise OSError
+        except _STORE_ERRORS:
+            if self._entry.revision_error:
+                self._retry_after = dt_util.utcnow().timestamp() + _RETRY_SECONDS
+            else:
+                _LOGGER.warning(
+                    "Cannot save VMA revision history, keeping it in memory"
+                )
+            self._entry.revision_error = True
+            return
+        if self._entry.revision_error:
+            _LOGGER.info("VMA revision history storage recovered")
+        self._entry.revision_error = False
+        self._retry_after = 0.0
+        self._saved = groups
 
     @property
     def source_time(self) -> datetime | None:
@@ -248,6 +299,7 @@ class RevisionHistory:
         await self.async_close()
 
     async def async_close(self) -> None:
+        writable = self._writable
         self._writable = False
         if self._cancel_time is not None:
             self._cancel_time()
@@ -256,12 +308,15 @@ class RevisionHistory:
             self._cancel_final()
             self._cancel_final = None
         async with self._lock, self._time_lock:
+            if writable and self._entry.revision_error:
+                await self._async_write_revisions(self._entry.revisions)
             await self._async_save_times()
             self._time_writable = False
 
     async def async_remove(self) -> None:
         """Stop pending writes and attempt each file on permanent removal."""
         self._time_writable = False
+        self._writable = False
         await self.async_close()
         self._entries.pop(self._entry_id, None)
         for store, label in (

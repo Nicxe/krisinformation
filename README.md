@@ -110,6 +110,7 @@ Download diagnostics from the integration entry under **Settings → Devices & s
 - `rechecks` counts extra requests and `confirmed` counts those that returned a valid current response. If both responses are older, they count as two older responses and one failed check. The dashboard keeps showing the time of the last successful check until a response is accepted.
 - `rate_limited` or `unavailable` can include a `retry_at` deadline. This is the earliest permitted request. The actual poll may run later.
 - The VMA version fields and warning flag describe the last HTTP response. No warning text is copied. A false `storage_healthy` means content history may be incomplete on restart.
+- Under VMA, `revision_storage_healthy` covers the saved incident history and `source_time_storage_healthy` covers the feed clock. If either is false, check local storage. Reloading retains accepted boundaries in memory. A restart can recover only what was successfully saved and is still readable.
 
 The integration omits settings, location and article text from its diagnostic data. Home Assistant adds system information, component versions, identifiers and repair details to the download. Review the complete file before sharing.
 

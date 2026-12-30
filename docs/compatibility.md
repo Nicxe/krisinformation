@@ -81,8 +81,14 @@ warning and still tries the other files. No CAP text or event baseline is restor
 Revision boundaries are scoped by entry, environment and area. A reload
 can discard a response still being fetched. Once accepted, its source time
 and revision write survive cancellation of the scheduled refresh. A replacement
-coordinator waits for the previous writer before loading history. Boundaries survive
-reloads when storage works, normally for at least 24 hours and through
+coordinator waits for the previous writer before loading history. Within the
+same HA process the latest accepted boundaries survive temporary storage
+failures and reloads. Unreadable files are preserved. Reload after restoring
+read access. After a failed revision write the next accepted update retries,
+then unchanged data waits at least five minutes between ordinary retries.
+New boundaries can be saved immediately. Permanent removal clears the
+in-memory history. A cold start requires a readable checkpoint.
+Boundaries normally persist for at least 24 hours and through
 the latest known expiry. If a superseded alert first appears while its
 boundary still exists, its later expiry also extends that boundary. This
 includes revisions that have not started yet. The integration uses
