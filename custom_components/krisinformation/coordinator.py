@@ -141,9 +141,13 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
         self._entry_guard.ensure_current(self)
         scope = _content_scope(self._entry, "news")
         if not _entry_option(self._entry, CONF_INCLUDE_NEWS, INCLUDE_NEWS_DEFAULT):
-            self._edits.select((), scope)
+            _, commit = self._edits.prepare((), scope)
             if self._event_tracker:
-                await self._event_tracker.async_process("news", (), scope=scope)
+                await self._event_tracker.async_process(
+                    "news", (), scope=scope, commit=commit
+                )
+            else:
+                commit()
             self._entry_guard.ensure_current(self)
             return ()
         self.retry.check()
@@ -161,9 +165,10 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
             self._entry_guard.ensure_current(self)
             raise _content_failure(err, self.health, self.retry) from None
         self._entry_guard.ensure_current(self)
+        selected, commit = self._edits.prepare(snapshot.items, scope)
         filtered = (
             item
-            for item in self._edits.select(snapshot.items, scope)
+            for item in selected
             if content_matches_geography(
                 item.areas,
                 location,
@@ -182,7 +187,10 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
                 filtered_items,
                 scope=scope,
                 unfiltered_ids=snapshot.unfiltered_ids,
+                commit=commit,
             )
+        else:
+            commit()
         self._entry_guard.ensure_current(self)
         self.retry.success()
         self.health.success()
@@ -226,9 +234,13 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
         if not _entry_option(
             self._entry, CONF_INCLUDE_NOTICES, INCLUDE_NOTICES_DEFAULT
         ):
-            self._edits.select((), scope)
+            _, commit = self._edits.prepare((), scope)
             if self._event_tracker:
-                await self._event_tracker.async_process("notices", (), scope=scope)
+                await self._event_tracker.async_process(
+                    "notices", (), scope=scope, commit=commit
+                )
+            else:
+                commit()
             self._entry_guard.ensure_current(self)
             return ()
         self.retry.check()
@@ -250,9 +262,10 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
             INCLUDE_SMHI_WEATHER_WARNINGS_DEFAULT,
         )
         self._entry_guard.ensure_current(self)
+        selected, commit = self._edits.prepare(items, scope)
         filtered = (
             item
-            for item in self._edits.select(items, scope)
+            for item in selected
             if content_matches_geography(
                 item.areas,
                 location,
@@ -272,7 +285,10 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
                 filtered_items,
                 scope=scope,
                 unfiltered_ids=frozenset(item.identifier for item in items),
+                commit=commit,
             )
+        else:
+            commit()
         self._entry_guard.ensure_current(self)
         self.retry.success()
         self.health.success()

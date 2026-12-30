@@ -127,7 +127,8 @@ class ContentEventTracker:
         self._guard = guard
         self._closed = False
         self._pending: dict[
-            ContentSource, tuple[tuple[ContentItem, ...], str, frozenset[str]]
+            ContentSource,
+            tuple[tuple[ContentItem, ...], str, frozenset[str], CALLBACK_TYPE | None],
         ] = {}
         self._cancel_start: CALLBACK_TYPE | None = None
         self._writable = False
@@ -231,6 +232,7 @@ class ContentEventTracker:
         *,
         scope: str,
         unfiltered_ids: frozenset[str] = frozenset(),
+        commit: CALLBACK_TYPE | None = None,
     ) -> None:
         """Emit lifecycle events for one successful filtered snapshot."""
         async with self._history.access():
@@ -238,7 +240,7 @@ class ContentEventTracker:
                 return
             if self._hass.state in (CoreState.not_running, CoreState.starting):
                 # Do not commit history before automations can observe the diff.
-                self._pending[source] = (items, scope, unfiltered_ids)
+                self._pending[source] = (items, scope, unfiltered_ids, commit)
                 if self._cancel_start is None:
                     self._cancel_start = async_at_started(
                         self._hass, self._async_started
@@ -247,7 +249,7 @@ class ContentEventTracker:
             if self._hass.state is CoreState.running:
                 # A newer response can arrive as the started callback is scheduled.
                 self._pending.pop(source, None)
-                await self._async_apply(source, items, scope, unfiltered_ids)
+                await self._async_apply(source, items, scope, unfiltered_ids, commit)
 
     async def _async_apply(
         self,
@@ -255,8 +257,13 @@ class ContentEventTracker:
         items: tuple[ContentItem, ...],
         scope: str,
         unfiltered_ids: frozenset[str],
+        commit: CALLBACK_TYPE | None,
     ) -> None:
         """Compare and commit one snapshot under the shared history lock."""
+        # A canceled wait or discarded startup snapshot must leave no trace.
+        # Commit even when fingerprints match, e.g. for a pending older edit.
+        if commit is not None:
+            commit()
         current = {item.identifier: content_revision(item) for item in items}
         snapshot = {"scope": scope, "items": current, "version": _VERSION}
         previous_source = self._state.get(source)

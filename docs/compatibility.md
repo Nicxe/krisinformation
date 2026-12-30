@@ -189,8 +189,9 @@ display limit do not remove items from event tracking.
 News and notices share an ordered history. Reloading while a dispatched
 event is being saved preserves its comparison in memory, even if the
 scheduled poll is canceled. A later successful poll can retry failed
-writes. Pending startup responses remain undelivered until automations
-are ready. A process crash before saving or a notification service failure
+writes. A response discarded while waiting for the other source's write
+cannot replace an article or confirm an older edit. Pending startup responses
+remain uncommitted until automations are ready. A process crash before saving or a notification service failure
 can still cause repeated or missed notifications.
 
 An absent or null primary ID can use `ContentId`, including zero. A malformed
