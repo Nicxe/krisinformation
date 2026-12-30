@@ -156,6 +156,8 @@ The VMA label distinguishes the test feed, live feed and an unknown environment.
 
 **Last successful check** shows when the integration last fetched that source successfully. Item times describe the messages themselves. While the dashboard is open and visible, the card asks Home Assistant for in-memory timestamps about once per minute. This does not refresh the remote feeds or write to Recorder. Only readable, registered Krisinformation sensors qualify. If timestamps are unavailable, including with an older integration, the card still works from sensor states.
 
+If the dashboard disconnects, the card marks existing rows as last known information and replaces counts with a dash. After reconnecting, it waits for Home Assistant to refresh each sensor before showing its status as current. A timestamp alone cannot confirm which warnings are active.
+
 The card clears old timestamps when the connection drops or a local check takes more than ten seconds. It checks again after reconnecting when the dashboard is visible.
 
 ### What the card looks like

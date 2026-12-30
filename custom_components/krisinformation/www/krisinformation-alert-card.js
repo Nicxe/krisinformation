@@ -1002,13 +1002,30 @@ function sourceStatus(state, source) {
 var HealthReader = class {
 	#key;
 	#stop;
+	#lost;
+	#cached = /* @__PURE__ */ new WeakSet();
+	staleStatus(state) {
+		if (this.#key?.offline) return "offline";
+		return this.#cached.has(state) ? "waiting" : null;
+	}
+	#remember(config, hass) {
+		for (const field of Object.values(fields)) {
+			const state = hass.states?.[config[field]];
+			if (state && typeof state === "object") this.#cached.add(state);
+		}
+	}
 	reset() {
 		this.#stop?.();
 		this.#stop = null;
 		this.#key = null;
 	}
-	update(card) {
+	update(card, previous) {
 		if (!card.isConnected || !card.config) return;
+		const connection = card.hass?.connection;
+		if (this.#lost !== connection || !this.#key && connection?.connected === true) this.#lost = void 0;
+		const offline = card.hass?.connected === false || connection?.connected === false || Boolean(this.#lost);
+		if (offline) this.#remember(card.config, card.hass);
+		else if (previous?.connection && previous.connection !== connection) this.#remember(card.config, previous);
 		const ids = !card.hass?.callWS ? [] : [...new Set(Object.values(fields).map((field) => card.config[field]).filter((id) => id && card.hass.states?.[id] && card.hass.entities?.[id]?.platform === "krisinformation"))];
 		const key = JSON.stringify([card.hass?.user?.id, ids.map((id) => [
 			id,
@@ -1016,16 +1033,15 @@ var HealthReader = class {
 			card.hass.entities[id].device_id,
 			sensorEnvironment(card.hass.states[id])
 		])]);
-		const connection = card.hass?.connection;
-		if (this.#key?.value === key && this.#key.connection === connection) return;
+		if (this.#key?.value === key && this.#key.connection === connection && this.#key.offline === offline) return;
 		this.reset();
 		card._health = {};
 		const token = {
 			value: key,
-			connection
+			connection,
+			offline
 		};
 		this.#key = token;
-		if (!ids.length) return;
 		let timer;
 		let request;
 		const cancel = () => {
@@ -1071,12 +1087,16 @@ var HealthReader = class {
 		};
 		const disconnected = () => {
 			if (this.#key !== token) return;
+			this.#lost = connection;
+			token.offline = true;
+			this.#remember(card.config, card.hass);
 			cancel();
 			card._health = {};
 		};
 		const ready = () => {
-			disconnected();
-			refresh();
+			if (this.#key !== token) return;
+			this.#lost = void 0;
+			card.requestUpdate();
 		};
 		const listen = connection?.addEventListener && connection?.removeEventListener;
 		if (listen) {
@@ -1090,7 +1110,7 @@ var HealthReader = class {
 				connection.removeEventListener("ready", ready);
 			}
 		};
-		if (!listen || connection.connected !== false) refresh();
+		if (!offline && ids.length) refresh();
 	}
 };
 // src/config.js
@@ -1463,7 +1483,7 @@ var KrisinformationAlertCard = class extends i {
 		const user = this.hass?.user?.id;
 		if (this._gestureUser !== user || changed.has("_activeSource")) this._gestures.clear();
 		this._gestureUser = user;
-		this._reader.update(this);
+		this._reader.update(this, changed.get("hass"));
 	}
 	updated() {
 		this._gestures.checkSpace();
@@ -1548,6 +1568,14 @@ var KrisinformationAlertCard = class extends i {
 		const statuses = {};
 		const alerts = this._alerts(statuses);
 		const cfg = this.config || {};
+		for (const source of this._configuredSources()) if ([
+			"available",
+			"empty",
+			"partial"
+		].includes(statuses[source])) {
+			const state = this.hass.states[sourceId(cfg, source)];
+			statuses[source] = this._reader.staleStatus(state) ?? statuses[source];
+		}
 		const sources = this._includedSources();
 		const active = this._showSourceFilter() && sources.includes(this._activeSource) ? this._activeSource : "all";
 		const inView = (item) => active === "all" || active === item.source_type;
@@ -1582,7 +1610,7 @@ var KrisinformationAlertCard = class extends i {
 			matches,
 			statuses,
 			total: sorted.length,
-			filteredOut: !sorted.length && alerts.some(inView),
+			filteredOut: !sorted.length && alerts.some((item) => inView(item) && !["offline", "waiting"].includes(statuses[item.source_type])),
 			visible: max >= 1 ? sorted.slice(0, max) : sorted
 		};
 	}
@@ -1663,7 +1691,7 @@ var KrisinformationAlertCard = class extends i {
 		return b`
       <nav class="source-filter" aria-label="${this._t("filter_by_source")}">
         ${buttons.map((source) => {
-			const known = source === "all" ? sources.some(readable) : readable(source);
+			const known = source === "all" ? sources.some(readable) && !sources.some((s) => ["offline", "waiting"].includes(statuses[s])) : readable(source);
 			const count = source === "all" ? matches.length : matches.filter((item) => item.source_type === source).length;
 			const selected = active === source;
 			return b`
@@ -2012,7 +2040,7 @@ var KrisinformationAlertCard = class extends i {
 		if (!changed.has("hass") || changed.size > 1) return true;
 		const previous = changed.get("hass");
 		if (!previous || !this.hass) return true;
-		if (this._dateProfileKey(previous) !== this._dateProfileKey() || previous.user?.id !== this.hass.user?.id || previous.connection !== this.hass.connection || Boolean(previous.callWS) !== Boolean(this.hass.callWS)) return true;
+		if (this._dateProfileKey(previous) !== this._dateProfileKey() || previous.user?.id !== this.hass.user?.id || previous.connected !== this.hass.connected || previous.connection !== this.hass.connection || Boolean(previous.callWS) !== Boolean(this.hass.callWS)) return true;
 		return this._configuredSources().some((source) => {
 			const id = sourceId(this.config, source);
 			return previous.states?.[id] !== this.hass.states?.[id] || previous.entities?.[id] !== this.hass.entities?.[id];
@@ -2026,6 +2054,8 @@ var KrisinformationAlertCard = class extends i {
 				confirm_action: "Run action",
 				action_failed: "Action failed. Check the action, target, confirmation settings and your permissions.",
 				no_alerts: "No matching active alerts",
+				offline: "Disconnected. Showing last known information.",
+				waiting: "Waiting for updated information. Showing last known information.",
 				test: "Test feed",
 				production: "Live feed",
 				unknown_environment: "Unknown environment",
@@ -2069,6 +2099,8 @@ var KrisinformationAlertCard = class extends i {
 				confirm_action: "Kör åtgärden",
 				action_failed: "Åtgärden misslyckades. Kontrollera åtgärd, mål, bekräftelse och behörigheter.",
 				no_alerts: "Inga aktiva VMA i urvalet",
+				offline: "Frånkopplad. Visar senast kända uppgifter.",
+				waiting: "Väntar på uppdatering. Visar senast kända uppgifter.",
 				test: "Testflöde",
 				production: "Ordinarie flöde",
 				unknown_environment: "Okänd miljö",

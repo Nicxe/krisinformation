@@ -54,6 +54,22 @@ export function sourceStatus(state, source) {
 export class HealthReader {
   #key;
   #stop;
+  #lost;
+  #cached = new WeakSet();
+
+  // The socket may be ready before HA replaces its cached entity states.
+  // A health reply only contains a timestamp, not a fresh list of messages.
+  staleStatus(state) {
+    if (this.#key?.offline) return 'offline';
+    return this.#cached.has(state) ? 'waiting' : null;
+  }
+
+  #remember(config, hass) {
+    for (const field of Object.values(fields)) {
+      const state = hass.states?.[config[field]];
+      if (state && typeof state === 'object') this.#cached.add(state);
+    }
+  }
 
   reset() {
     this.#stop?.();
@@ -61,8 +77,16 @@ export class HealthReader {
     this.#key = null;
   }
 
-  update(card) {
+  update(card, previous) {
     if (!card.isConnected || !card.config) return;
+    const connection = card.hass?.connection;
+    // A detached card may miss the corresponding ready event.
+    if (this.#lost !== connection || (!this.#key && connection?.connected === true)) this.#lost = undefined;
+    const offline = card.hass?.connected === false || connection?.connected === false || Boolean(this.#lost);
+    if (offline) this.#remember(card.config, card.hass);
+    else if (previous?.connection && previous.connection !== connection) {
+      this.#remember(card.config, previous);
+    }
     const ids = !card.hass?.callWS ? [] : [...new Set(Object.values(fields).map((field) => card.config[field])
       .filter((id) => id && card.hass.states?.[id] && card.hass.entities?.[id]?.platform === 'krisinformation'))];
     // The registry can keep an entity id across reloads, edits and replacements.
@@ -71,13 +95,11 @@ export class HealthReader {
       id, card.hass.entities[id].config_entry_id, card.hass.entities[id].device_id,
       sensorEnvironment(card.hass.states[id]),
     ])]);
-    const connection = card.hass?.connection;
-    if (this.#key?.value === key && this.#key.connection === connection) return;
+    if (this.#key?.value === key && this.#key.connection === connection && this.#key.offline === offline) return;
     this.reset();
     card._health = {};
-    const token = { value: key, connection };
+    const token = { value: key, connection, offline };
     this.#key = token;
-    if (!ids.length) return;
     let timer;
     let request;
     const cancel = () => {
@@ -122,12 +144,17 @@ export class HealthReader {
     };
     const disconnected = () => {
       if (this.#key !== token) return;
+      this.#lost = connection;
+      // Disconnected and ready can both fire before Lit renders again.
+      token.offline = true;
+      this.#remember(card.config, card.hass);
       cancel();
       card._health = {};
     };
     const ready = () => {
-      disconnected();
-      void refresh();
+      if (this.#key !== token) return;
+      this.#lost = undefined;
+      card.requestUpdate();
     };
     const listen = connection?.addEventListener && connection?.removeEventListener;
     if (listen) {
@@ -141,6 +168,6 @@ export class HealthReader {
         connection.removeEventListener('ready', ready);
       }
     };
-    if (!listen || connection.connected !== false) void refresh();
+    if (!offline && ids.length) void refresh();
   }
 }
