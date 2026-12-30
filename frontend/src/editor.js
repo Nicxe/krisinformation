@@ -62,8 +62,8 @@ const editorText = {
     'Lämna tomt för alla nivåer. Välj även Okänd för att visa nyheter och notiser.',
   ],
   filter_areas_help: [
-    'Match part of an area name on this card only. Separate names with commas. Leave empty for all areas in your sensors.',
-    'Sök på en del av områdets namn på kortet. Separera namn med kommatecken. Lämna tomt för alla områden i sensorerna.',
+    'Match part of an area name on this card only. Add each name separately. Leave empty for all areas in your sensors.',
+    'Sök på en del av områdets namn på kortet. Lägg till ett namn i taget. Lämna tomt för alla områden i sensorerna.',
   ],
   filter_sources_help: ['Leave empty for all selected sensors.', 'Lämna tomt för att visa alla valda sensorer.'],
 };
@@ -163,7 +163,7 @@ export class KrisinformationAlertCardEditor extends LitElement {
       { name: 'filter_severities', selector: { select: {
         multiple: true, options: options('Minor', 'Moderate', 'Severe', 'Extreme', 'Unknown'),
       } } },
-      { name: 'filter_areas', selector: { text: {} } },
+      { name: 'filter_areas', selector: { text: { multiple: true } } },
       { name: 'filter_sources', selector: { select: {
         multiple: true, options: options('vma', 'news', 'notices'),
       } } },
@@ -192,7 +192,7 @@ export class KrisinformationAlertCardEditor extends LitElement {
       date_format: this._config.date_format || 'locale',
       group_by: this._config.group_by || 'none',
       filter_severities: this._config.filter_severities || [],
-      filter_areas: (this._config.filter_areas || []).join(', '),
+      filter_areas: Array.isArray(this._config.filter_areas) ? [...this._config.filter_areas] : [],
       filter_sources: this._config.filter_sources || [],
       collapse_details: this._config.collapse_details !== undefined ? this._config.collapse_details : true,
       show_area: this._config.show_area !== undefined ? this._config.show_area : true,
@@ -219,7 +219,7 @@ export class KrisinformationAlertCardEditor extends LitElement {
           .schema=${schemaTop}
           .computeHelper=${this._computeHelper}
           .computeLabel=${this._computeLabel}
-          @value-changed=${this._valueChanged}
+          @value-changed=${(ev) => this._valueChanged(ev, data, schemaTop)}
         ></ha-form>
         <div class="meta-fields">
           <h3>${this._text('fields')}</h3>
@@ -251,7 +251,7 @@ export class KrisinformationAlertCardEditor extends LitElement {
           .data=${actions}
           .schema=${schemaActions}
           .computeLabel=${this._computeLabel}
-          @value-changed=${this._valueChanged}
+          @value-changed=${(ev) => this._valueChanged(ev, actions, schemaActions)}
         ></ha-form>
         ${actionNames.map((name) => {
           const action = actions[name];
@@ -278,15 +278,26 @@ export class KrisinformationAlertCardEditor extends LitElement {
     this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: this._config } }));
   }
 
-  _valueChanged = (ev) => {
+  _valueChanged = (ev, displayed, schema) => {
     if (!this._config || !this.hass) return;
     const value = ev.detail?.value || {};
-    const next = { ...this._config, ...value };
-    if (typeof next.filter_areas === 'string') {
-      next.filter_areas = next.filter_areas
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
+    const next = { ...this._config };
+    for (const [name, field] of Object.entries(value)) {
+      // ha-form can send its full data object for a single-field edit. Keep
+      // absent fields absent and never apply defaults from the other form.
+      if (schema && !schema.some((entry) => entry.name === name)) continue;
+      if (displayed && JSON.stringify(displayed[name]) === JSON.stringify(field)) continue;
+      if (name === 'filter_areas') {
+        if (field == null && !Object.hasOwn(this._config, name)) continue;
+        if (Array.isArray(field)) next.filter_areas = [...field];
+        else if (field == null) next.filter_areas = [];
+        else if (typeof field === 'string') {
+          // Compatibility with a single text input from the older form.
+          next.filter_areas = field.split(',').map((s) => s.trim()).filter(Boolean);
+        }
+      } else {
+        next[name] = field;
+      }
     }
     this._config = next;
     this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: next } }));

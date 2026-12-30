@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { combinedConfig, mountCard, sampleHass, withCardBrowser } from './helpers.mjs';
+import { combinedConfig, mountCard, sampleHass, tag, withCardBrowser } from './helpers.mjs';
 
 await withCardBrowser(async (page) => {
   const config = { ...combinedConfig, max_items: 1, group_by: 'source' };
@@ -72,6 +72,76 @@ await withCardBrowser(async (page) => {
   const unlimited = await display({ ...preferred, max_items: 0, group_by: 'none' }, multiple);
   assert.deepEqual(await titles(unlimited), ['Another drill', 'Fictional drill', 'Exercise timetable', 'Training venue']);
   assert.equal(await limit(unlimited).count(), 0);
+
+  // Open a fresh editor for every edit to exercise the saved dashboard format.
+  const edit = (saved, patch, partial = false) => page.evaluate(async ({ saved, patch, partial, tag, hass }) => {
+    const editor = await customElements.get(tag).getConfigElement();
+    editor.setConfig(saved);
+    editor.hass = hass;
+    document.body.replaceChildren(editor);
+    await editor.updateComplete;
+    const form = editor.shadowRoot.querySelector('ha-form');
+    const field = form.schema.find(({ name }) => name === 'filter_areas');
+    const displayed = structuredClone(form.data.filter_areas);
+    let updated;
+    editor.addEventListener('config-changed', (event) => { updated = event.detail.config; });
+    form.dispatchEvent(new CustomEvent('value-changed', {
+      detail: { value: partial ? patch : { ...structuredClone(form.data), ...patch } },
+    }));
+    await editor.updateComplete;
+    return { original: saved, updated, displayed, multiple: field.selector.text.multiple };
+  }, { saved, patch, partial, tag, hass: sampleHass() });
+
+  const actions = {
+    tap_action: { action: 'call-service', service: 'light.turn_on', service_data: { entity_id: 'light.desk' } },
+    double_tap_action: {},
+  };
+  const all = ['Fictional drill', 'Exercise timetable', 'Training venue'];
+  for (const [areas, expected] of [
+    [['Testby, South'], []],
+    [['Testby', 'South'], ['Fictional drill']],
+    [[' Testby ', 'South '], []],
+    [[], all],
+    [undefined, all],
+  ]) {
+    const saved = { ...config, ...actions, max_items: 0 };
+    if (areas !== undefined) saved.filter_areas = areas;
+    assert.deepEqual(await titles(await mountCard(page, saved)), expected);
+    const renamed = await edit(saved, { title: 'Updated title' });
+    assert.deepEqual(renamed.original, saved);
+    assert.equal(renamed.updated.title, 'Updated title');
+    const reopened = await edit(renamed.updated, { show_icon: false });
+    const partial = await edit(reopened.updated, {
+      icon: 'mdi:alert', tap_action: {action:'none'}, hold_action: {},
+    }, true);
+    for (const { updated } of [renamed, reopened, partial]) {
+      assert.equal(Object.hasOwn(updated, 'filter_areas'), areas !== undefined);
+      assert.deepEqual(updated.filter_areas, areas, 'unrelated edits must preserve each area exactly');
+      assert.deepEqual(updated.tap_action, actions.tap_action);
+      assert.deepEqual(updated.double_tap_action, {});
+      assert.equal(Object.hasOwn(updated, 'hold_action'), false);
+      assert.deepEqual(await titles(await mountCard(page, updated)), expected);
+    }
+    assert.equal(partial.updated.show_icon, false);
+    assert.equal(partial.updated.icon, 'mdi:alert');
+    assert.equal(reopened.multiple, true);
+    assert.deepEqual(reopened.displayed ?? [], areas ?? []);
+  }
+
+  let saved = { ...config, ...actions, max_items: 0 };
+  for (const [areas, expected] of [
+    [['Testby, South'], []],
+    [['Testby', 'South'], ['Fictional drill']],
+    [[], all],
+  ]) {
+    const { updated } = await edit(saved, { filter_areas: areas });
+    assert.deepEqual(updated.filter_areas, areas);
+    const reopened = await edit(updated, { title: 'After area edit' });
+    assert.deepEqual(reopened.displayed, areas);
+    assert.deepEqual(reopened.updated.filter_areas, areas);
+    assert.deepEqual(await titles(await mountCard(page, reopened.updated)), expected);
+    saved = reopened.updated;
+  }
 });
 
 console.log('Offline Chromium card filtering and priority checks passed');
