@@ -148,7 +148,7 @@ Grouping applies to the selected rows. Source groups appear in the order **VMA, 
 
 Each configured source has a status. An empty VMA feed means no active alerts matched the integration settings. A missing sensor, unavailable feed, unknown state, invalid data and a card filter with no matches have separate messages. Other working feeds remain visible. If the editor cannot identify one installation unambiguously, select the sensors yourself.
 
-If only some items are readable, the card shows them with a warning and counts only readable matches. A dash means the card cannot determine a count for that source.
+If only some items are readable, the card shows them with a warning and counts only readable matches. A news article or notice needs text or a usable link to take a place on the card. Sensor counts and automation events are unaffected. A dash means the card cannot determine a count for that source.
 
 If you see **Wrong sensor**, check each field in the card editor. A sensor selected for both news and notices appears at most once. The card uses the source identified by Home Assistant, even if a filter hides it. If that information is missing and `filter_sources` allows only one of the two, the card uses that field. If both are allowed it uses News. Switching chips leaves the source and your saved settings intact.
 
