@@ -111,6 +111,9 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 _VMA_RECHECK_DELAY = 3
 _VMA_RECHECK_LAG = timedelta(seconds=3)
 _VMA_RECHECK_INTERVAL = timedelta(minutes=5)
+_VMA_MAX_LAG = timedelta(seconds=6)
+_VMA_EMPTY_MAX_AGE = timedelta(seconds=150)
+_VMA_EMPTY_MAX_POLLS = 2
 
 _EVENT_NAMES = {
     API_ENV_PRODUCTION: {
@@ -639,16 +642,50 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         timestamp, records = validate_feed(data, dt_util.utcnow())
         return timestamp, records, snapshot_content(records)
 
-    def _can_recheck(self, records: list[dict], now: datetime) -> bool:
-        """Only retry an isolated regression following a successful regular poll."""
+    def _can_keep_empty(
+        self, records: list[dict], now: datetime, lag: timedelta
+    ) -> bool:
+        """Only reuse a confirmed raw empty feed from this loaded coordinator."""
         last = self.health.last_success_at
         return (
-            self.last_update_success
+            not records
+            and self._source_content == {}
+            # Preserve the existing confirmation for an isolated <=3s skew.
+            and (lag > _VMA_RECHECK_LAG or self.health.older_snapshots.consecutive > 0)
+            and not self._incident_state
+            and not self._fallbacks
+            and not self._history.deferred
+            and self.last_update_success
+            and self.health.error is None
             and last is not None
-            and abs((now - last).total_seconds() - VMA_UPDATE_INTERVAL_SECONDS)
-            <= DEFAULT_TIMEOUT_SECONDS
-            and (self.retry.recheck_after is None or now >= self.retry.recheck_after)
-            and self._same_incidents(records, now)
+            and timedelta(0) <= now - last <= _VMA_EMPTY_MAX_AGE
+            and self.health.older_snapshots.consecutive < _VMA_EMPTY_MAX_POLLS
+        )
+
+    def _can_recheck(
+        self,
+        records: list[dict],
+        now: datetime,
+        last_poll: datetime | None,
+        changed: bool,
+    ) -> bool:
+        """Recheck a regular poll, never apply a lagging revision directly."""
+        if (
+            not self.last_update_success
+            or last_poll is None
+            or abs((now - last_poll).total_seconds() - VMA_UPDATE_INTERVAL_SECONDS)
+            > DEFAULT_TIMEOUT_SECONDS
+            or (self.retry.recheck_after is not None and now < self.retry.recheck_after)
+        ):
+            return False
+        if not changed:
+            return self._same_incidents(records, now)
+        return self._source_content is not None and any(
+            record["status"] == "Actual"
+            and record["scope"] == "Public"
+            and record["msgType"] in {"Alert", "Update", "Cancel"}
+            and record["identifier"] not in self._source_content
+            for record in records
         )
 
     async def _async_update_data(self):
@@ -657,25 +694,34 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             # One deadline for both requests and the pause. The older response
             # never reaches the event processor, even if confirmation fails.
             async with asyncio.timeout(DEFAULT_TIMEOUT_SECONDS):
+                last_attempt = self.health.last_attempt_at
                 timestamp, records, content = await self._async_fetch_snapshot()
                 previous = self._history.source_time
                 now = dt_util.utcnow()
                 if (
                     previous is not None
                     and timestamp < previous <= now
-                    and previous - timestamp <= _VMA_RECHECK_LAG
-                    and content == self._source_content
-                    and self._can_recheck(records, now)
+                    and previous - timestamp <= _VMA_MAX_LAG
                 ):
-                    self.health.older(
-                        (previous - timestamp).total_seconds(), False, pending=True
-                    )
-                    await asyncio.sleep(_VMA_RECHECK_DELAY)
-                    timestamp, records, content = await self._async_fetch_snapshot(
-                        recheck=True
-                    )
-                    previous = self._history.source_time
-                    rechecked = True
+                    lag = previous - timestamp
+                    if self._can_keep_empty(records, now, lag):
+                        # No new success time, storage checkpoint or event delivery.
+                        self.health.older(lag.total_seconds(), False, pending=True)
+                        return self.data
+                    changed = content != self._source_content
+                    # A new warning can follow two held polls. Measure its cadence
+                    # from the last request without extending the empty window.
+                    last = last_attempt if changed else self.health.last_success_at
+                    if (changed or lag <= _VMA_RECHECK_LAG) and self._can_recheck(
+                        records, now, last, changed
+                    ):
+                        self.health.older(lag.total_seconds(), changed, pending=True)
+                        await asyncio.sleep(_VMA_RECHECK_DELAY)
+                        timestamp, records, content = await self._async_fetch_snapshot(
+                            recheck=True
+                        )
+                        previous = self._history.source_time
+                        rechecked = True
             if previous is not None and timestamp < previous:
                 # Only a harmless clock correction can reuse the last result.
                 # Never advance events or move the saved SR time backwards.

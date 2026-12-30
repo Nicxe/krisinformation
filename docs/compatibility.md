@@ -45,24 +45,42 @@ An update replaces the previous revision of its incident. `alerts[0]` has
 no guaranteed priority or recency. A cancellation never counts as active.
 The optional list of updates and cancellations is `messages`. The key stays
 present when the list is disabled. A failed poll never represents a zero.
-An older feed fails even with unchanged CAP data once the timestamp is in
-the past. SR can be up to a minute ahead of Home Assistant. During that
-skew, a correction at or ahead of the local time is accepted only for
-identical CAP data already seen in the same session and still resolving to
-the same incident revisions. It never emits events or lowers the stored SR
-time. It can retry failed writes for the already accepted time and revision
-without requesting the feed again. A first poll after reload has no such
-comparison data.
 
-An isolated regression of up to three seconds can trigger one confirmation
-request after three seconds. Both requests share the ten-second timeout.
-This requires a successful poll 50 to 70 seconds earlier, unchanged CAP
-fields and the same effective incident revisions. The previous SR time
-must not be ahead of the local clock. A confirmation must be at least as
-recent as the accepted SR time and pass normal validation. A failure leaves
-both VMA entities unavailable. The five-minute limit on extra requests
-survives entry reloads within the same HA process, scoped by entry and
-environment. Existing retry deadlines still apply.
+An older feed normally makes both VMA entities unavailable. SR can be up
+to a minute ahead of Home Assistant. During that skew, a correction at or
+ahead of the local time is accepted only for identical CAP data already seen
+in the same session and still resolving to the same incident revisions. It
+never emits events or lowers the stored SR time. It can retry failed writes
+for the already accepted time and revision without requesting the feed again.
+
+When the previous SR time is at or behind the local clock, two safeguards apply.
+
+- A regression of more than three and at most six seconds can leave a
+  confirmed empty feed available. A second regression can be up to six
+  seconds. Both the accepted and incoming raw lists must be explicitly empty
+  in this loaded entry, environment and area. Active, fallback or deferred
+  incidents prevent reuse. A failed poll, reload or restart requires a new
+  accepted response. Reuse stops after two polls or 150 seconds from the
+  last acceptance, whichever comes first. Each older response updates
+  `last_attempt_at` and `older_snapshots`. It never changes `last_success_at`,
+  history or the SR clock, triggers events or adds a request.
+- An isolated regression of up to three seconds with identical CAP fields
+  and effective revisions can trigger one confirmation after three seconds.
+  A changed response up to six seconds behind can also trigger confirmation
+  when it contains a public Actual Alert, Update or Cancel with an identifier
+  absent from the last accepted feed. For identical data the last success
+  must be 50 to 70 seconds ago. For changed data the previous request must
+  be in that interval, including a poll that kept a confirmed empty list.
+  Both paths require an available source and share a ten-second timeout
+  for the two requests. The five-minute limit on extra requests survives
+  reloads within the same HA process, scoped by entry and environment.
+  Existing retry deadlines still apply.
+
+Only the confirming response goes through normal incident processing.
+It must pass validation and be at least as recent as the accepted SR time.
+A second older response cannot confirm the first. If confirmation fails or
+is unavailable, the next current poll can still deliver the revision. A
+message seen only in older responses cannot be confirmed.
 
 The last accepted SR time is scoped by entry, environment and area. Reloading
 keeps that time in memory. An independent Home Assistant Store saves UTC
