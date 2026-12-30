@@ -123,7 +123,13 @@ async def test_health_is_separate_from_entity_content(
     assert set(report["sources"]) == set(_URL)
     for source, interval in (("vma", 60), ("news", 600), ("notices", 300)):
         health = report["sources"][source]
-        expected = _ALLOWED | {"older_snapshots"} if source == "vma" else _ALLOWED
+        expected = _ALLOWED
+        if source == "vma":
+            expected = _ALLOWED | {
+                "older_snapshots",
+                "revision_storage_healthy",
+                "source_time_storage_healthy",
+            }
         assert set(health) == expected
         assert health["enabled"] is True and health["last_success"] is True
         assert health["count"] == 1

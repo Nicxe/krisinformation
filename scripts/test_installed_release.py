@@ -1,11 +1,12 @@
 """Exercise an extracted release in an isolated configuration directory."""
 
 from collections import Counter
-from datetime import timedelta
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 import pytest
 from homeassistant import bootstrap
@@ -130,6 +131,35 @@ def _check_entry(hass: HomeAssistant, entry: ConfigEntry, saved: dict) -> None:
             )
 
 
+async def _check_recovered_boundary(hass: HomeAssistant) -> None:
+    """Verify a recovered revision on disk across two independent HA processes."""
+    from custom_components.krisinformation.revision_history import RevisionHistory
+
+    history = RevisionHistory(hass, "recovery", "test", "Sverige")
+    await history.async_load()
+    sent = datetime.fromisoformat("2026-12-01T10:04:00Z").timestamp()
+    canceled = {
+        "kind": "Cancel",
+        "id": "closed",
+        "replaced": ["original"],
+        "sent": sent,
+        "until": sent + 86400,
+        "expires": None,
+    }
+    if PHASE == "upgrade":
+        assert not history.records
+        history.records["incident"] = canceled
+        with patch.object(history.store, "async_save", return_value=None):
+            await history.async_save()
+        assert not history.revision_storage_healthy
+        await history.async_save()
+        assert history.revision_storage_healthy
+        await history.async_close()
+    else:
+        assert history.records == {"incident": canceled}
+        await history.async_remove()
+
+
 @pytest.mark.parametrize("load_registries", [False])
 async def test_installed_release(
     hass: HomeAssistant,
@@ -143,6 +173,8 @@ async def test_installed_release(
     # fresh manager like Core, so repairs wait for linked entries to load.
     hass.config_entries = ConfigEntries(hass, {})
     assert await bootstrap.async_load_base_functionality(hass)
+    if PHASE in ("upgrade", "restart"):
+        await _check_recovered_boundary(hass)
     production_time = {
         "upgrade": "2026-12-01T10:05:02Z",
         "restart": "2026-12-01T10:05:01Z",
