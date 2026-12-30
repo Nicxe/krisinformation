@@ -93,7 +93,11 @@ in-memory history. A cold start requires a readable checkpoint.
 Boundaries normally persist for at least 24 hours and through
 the latest known expiry. If a superseded alert first appears while its
 boundary still exists, its later expiry also extends that boundary. This
-includes revisions that have not started yet. The integration uses
+includes revisions that have not started yet. If a future warning arrives
+first, its incident identifiers and revision times are stored separately
+from active boundaries, without message text. A later cancellation covers
+only the named incidents and revisions sent no later than the cancellation.
+Expired records are pruned on refresh. The integration uses
 `effective` for the start and falls back to `onset` only if needed.
 The retention deadline covers all validated language versions of that
 revision. The selected language still determines the displayed message

@@ -226,6 +226,7 @@ def resolve_incidents(
     history: dict[str, dict],
     repeated_cancels: set[str],
     *,
+    future: dict[str, dict],
     previous: dict[str, dict] | None,
     retention: dict[str, float] | None = None,
 ) -> dict[str, dict]:
@@ -254,6 +255,8 @@ def resolve_incidents(
         if parse_time(message["sent"]) > now:
             if kind in {"Update", "Cancel"}:
                 pending_replacements.update(message["incidents"].split())
+            if kind != "Cancel":
+                deferred.append(message)
             continue
         info = message["info"]
         start = info["effective"] or info["onset"]
@@ -352,16 +355,42 @@ def resolve_incidents(
         }
         selected[incident] = {**latest, "incident_id": incident}
 
-    # A cancellation can precede the start of a revision it replaces.
-    # Extend only an existing boundary, including one accepted in this poll.
-    # Never select a future message or let it displace a current revision.
+    # A future warning and its cancellation may arrive in either order,
+    # with a gap in between. Neither expiry nor presence makes it active.
+    pending = {
+        key: row for key, row in future.items() if row["until"] > now.timestamp()
+    }
     for message in deferred:
         sent = parse_time(message["sent"]).timestamp()
         until = retention_expiry(message)
+        if until <= now.timestamp():
+            continue
         for incident in set(message["incidents"].split()):
-            prior = next_history.get(incident)
-            if prior and sent <= prior["sent"] and until > prior["until"]:
-                next_history[incident] = {**prior, "until": until}
+            # Incident tokens cannot contain whitespace. Equal send times
+            # have the same retention cutoff, so keep only the longest one.
+            key = f"{incident} {sent}"
+            if key not in pending or until > pending[key]["until"]:
+                pending[key] = {
+                    "id": message["identifier"],
+                    "kind": message["msgType"],
+                    "sent": sent,
+                    "expires": until,
+                    "until": until,
+                    "replaced": [],
+                }
+    future.clear()
+    longest: dict[str, float] = {}
+    for key, row in sorted(pending.items(), key=lambda item: item[1]["sent"]):
+        incident = key.partition(" ")[0]
+        prior = next_history.get(incident)
+        if prior and row["sent"] <= prior["sent"]:
+            if row["until"] > prior["until"]:
+                next_history[incident] = {**prior, "until": row["until"]}
+        elif incident not in longest or row["until"] > longest[incident]:
+            # An earlier send with a longer lifetime already covers this
+            # cutoff for every possible future cancellation.
+            longest[incident] = row["until"]
+            future[key] = row
     history.clear()
     history.update(next_history)
     return selected
