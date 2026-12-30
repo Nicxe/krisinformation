@@ -640,6 +640,7 @@ function normalizeContentItems(items, sourceType, entityId, t) {
 		const noticeType = text(item.notice_type);
 		return {
 			identifier: text(item.identifier) || text(item.content_id),
+			revision: text(item.revision),
 			severity: "Unknown",
 			event: sourceType === "news" ? t("news") : [t("notice"), noticeType].filter(Boolean).join(" "),
 			area,
@@ -685,6 +686,7 @@ function normalizeCapAlerts(alerts, language) {
 			environment: text(alert.environment),
 			details: text(info.details),
 			identifier: text(alert.identifier),
+			revision: text(alert.revision),
 			incident_id: text(alert.incident_id),
 			...normalizeLinks(info.links || alert.links, info.web || info.web_url || alert.url),
 			source: text(alert.sender) || text(alert.source) || null,
@@ -854,6 +856,35 @@ function selectingText(node) {
 var RowGestures = class {
 	#active = /* @__PURE__ */ new Map();
 	#pending = /* @__PURE__ */ new Map();
+	#space;
+	keyDown(event) {
+		if (event.key === "Enter" && event.repeat) event.preventDefault();
+		if (event.key !== " ") return;
+		event.preventDefault();
+		if (event.repeat) return;
+		const node = event.currentTarget;
+		this.#space = {
+			node,
+			identity: node.rowIdentity()
+		};
+	}
+	checkSpace() {
+		const press = this.#space;
+		if (!press) return;
+		const { node, identity } = press;
+		if (!node.isConnected || node.getRootNode().activeElement !== node || node.rowIdentity() !== identity) this.#space = void 0;
+	}
+	blur(event) {
+		if (this.#space?.node === event.currentTarget) this.#space = void 0;
+	}
+	keyUp(event, fire) {
+		if (event.key !== " ") return;
+		event.preventDefault();
+		this.checkSpace();
+		const press = this.#space;
+		this.#space = void 0;
+		if (press?.node === event.currentTarget) fire("tap");
+	}
 	start(event, key) {
 		if (event.button !== 0 || event.isPrimary === false) return;
 		const node = event.currentTarget;
@@ -911,6 +942,7 @@ var RowGestures = class {
 		}
 	}
 	clear() {
+		this.#space = void 0;
 		this.#active.clear();
 		for (const pending of this.#pending.values()) clearTimeout(pending.timer);
 		this.#pending.clear();
@@ -1370,8 +1402,14 @@ var KrisinformationAlertCard = class extends i {
 		super.connectedCallback();
 		this._reader.update(this);
 	}
-	willUpdate() {
+	willUpdate(changed) {
+		const user = this.hass?.user?.id;
+		if (this._gestureUser !== user || changed.has("_activeSource")) this._gestures.clear();
+		this._gestureUser = user;
 		this._reader.update(this);
+	}
+	updated() {
+		this._gestures.checkSpace();
 	}
 	setConfig(config) {
 		const emptyStub = [
@@ -1701,9 +1739,10 @@ var KrisinformationAlertCard = class extends i {
       >
         <button type="button" class="row-action"
           aria-label=${headline || description || t(sourceType)}
-          @keydown=${(e) => {
-			if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
-		}}
+          .rowIdentity=${() => this._keyboardIdentity(item)}
+          @keydown=${(e) => this._gestures.keyDown(e)}
+          @keyup=${(e) => this._gestures.keyUp(e, (kind) => this._activate(kind, item))}
+          @blur=${(e) => this._gestures.blur(e)}
           @click=${(e) => {
 			if (e.detail === 0 && !e.pointerType) this._activate("tap", item);
 		}}
@@ -1764,6 +1803,16 @@ var KrisinformationAlertCard = class extends i {
 		} catch {
 			if (this.config === config) this._actionError = this._t("action_failed");
 		}
+	}
+	_keyboardIdentity(item) {
+		if (!item.identifier) return item;
+		return JSON.stringify([
+			item,
+			this._environment(item.source_type, item),
+			this._activeSource,
+			this.hass?.user?.id,
+			this.config.tap_action
+		]);
 	}
 	_alertKey(item, idx) {
 		return JSON.stringify([

@@ -228,3 +228,8 @@ records and nested CAP data. Never rewrite a saved dashboard during upgrade.
 Verify that duplicate or misplaced sensors do not double the visible count,
 that a renamed sensor still works, and that changing an entry cannot leave
 a previous environment or timestamp on screen.
+
+Space activates a row on release only if focus, user, row content and action
+still match the original press. A reused button cannot inherit the gesture
+after a feed reorder. Press again to activate the newly focused row. Enter,
+standalone assistive clicks and separate detail buttons remain available.
