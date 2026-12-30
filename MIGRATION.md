@@ -59,7 +59,11 @@ The upgrade leaves your saved dashboard intact.
   scripts without a target. The card asks each time unless you set a confirmation
   rule. Use **Ask before running** in the editor to make an explicit choice.
   Existing confirmations and user exemptions take precedence.
-* Legacy `call-service` keeps its confirmation settings. Version 2.6.0 sent only
+* If a saved `call-service` uses `perform_action` without `service`, 2.6.0
+  ignored it. The card now asks before running it by default. Review the
+  service and target before accepting. Existing confirmation rules still apply.
+* Legacy `call-service` with `service` keeps its confirmation settings.
+  Version 2.6.0 sent only
   `service_data`. The card now also supports `data` in its place and forwards
   a separate `target`. Check the parameters and destination before tapping.
   Combining both data fields or specifying destinations in both data and

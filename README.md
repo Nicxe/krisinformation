@@ -223,7 +223,7 @@ hold_action:
 
 The card uses a browser confirmation for `true` or a configuration with text, title and optional user exemptions. Unsupported confirmation fields such as custom button labels prevent execution. If an action fails, check your permissions and the saved action. News and alerts appear as plain text with separate HTTPS links. The notification example uses the fixed official site.
 
-Every `perform-action` asks before running by default, including scripts without a target. After checking the service, data and any targets, you can turn off **Ask before running** for that action in the card editor or explicitly set `confirmation: false`. Existing confirmation rules and user exemptions take precedence.
+Every `perform-action` asks before running by default, including scripts without a target. The same default applies to a saved `call-service` that uses `perform_action` without `service`. After checking the service, data and any targets, you can turn off **Ask before running** for that action in the card editor or explicitly set `confirmation: false`. Existing confirmation rules and user exemptions take precedence.
 
 ### Card installation and recovery
 

@@ -58,9 +58,11 @@ await withCardBrowser(async (page) => {
   assert.match(await vma.getAttribute('aria-label'), /Fictional drill/);
   await tap();
   assert.deepEqual(await calls(), [turnOn]);
-  await mount({ tap_action: legacy });
-  await tap();
-  assert.deepEqual(await calls(), [turnOff]);
+  for (const action of [legacy, { ...legacy, perform_action: legacy.service }]) {
+    await mount({ tap_action: action });
+    await tap();
+    assert.deepEqual(await calls(), [turnOff]);
+  }
   const service_data = { entity_id: 'light.desk', transition: 2 };
   await mount({ tap_action: { action: 'call-service', service: legacy.service, service_data } });
   await tap();
@@ -154,6 +156,7 @@ await withCardBrowser(async (page) => {
 
   for (const [action, expected] of [
     [savedModern, turnOn],
+    [{ ...savedModern, action: 'call-service' }, turnOn],
     [{ action: 'perform-action', perform_action: 'persistent_notification.create', data: message, target: {} },
       ['persistent_notification', 'create', message, undefined]],
     [{ action:'perform-action', perform_action:'homeassistant.update_entity', data:entity },
@@ -210,18 +213,21 @@ await withCardBrowser(async (page) => {
   // 2.6.0 ignored these saved actions. Named scripts can run without a target.
   const script = { action: 'perform-action', perform_action: 'script.fake_evening' };
   const scriptCall = ['script', 'fake_evening', {}, undefined];
-  for (const [name, trigger] of [
-    ['tap_action', tap],
-    ['double_tap_action', async () => { await vma.dblclick(); await settle(); }],
+  const mixed = { ...script, action: 'call-service' };
+  const emptyTarget = { ...script, target: {}, data: {} };
+  for (const [name, trigger, saved] of [
+    ['tap_action', tap, script],
+    ['tap_action', tap, mixed],
+    ['tap_action', tap, { ...mixed, target: {}, data: {} }],
+    ['double_tap_action', async () => { await vma.dblclick(); await settle(); }, emptyTarget],
     ['hold_action', async () => {
       await vma.hover();
       await page.mouse.down();
       await settle();
       await page.mouse.up();
       await settle();
-    }],
+    }, emptyTarget],
   ]) {
-    const saved = name === 'tap_action' ? script : { ...script, target: {}, data: {} };
     const { checked, edited } = await page.evaluate(async ({ tag, config, hass, name }) => {
       const editor = await customElements.get(tag).getConfigElement();
       editor.setConfig(config);

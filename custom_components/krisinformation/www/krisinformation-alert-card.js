@@ -747,7 +747,7 @@ function validateTarget(target, legacyData = false) {
 	}
 }
 function confirmByDefault(action) {
-	return action?.action === "perform-action";
+	return action?.action === "perform-action" || action?.action === "call-service" && action.service === void 0 && nonempty(action.perform_action);
 }
 function confirmAction(action, user, label) {
 	const confirm = action.confirmation;
