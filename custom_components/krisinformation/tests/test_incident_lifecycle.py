@@ -389,6 +389,85 @@ async def test_expired_update_does_not_restore_superseded_alert(
     assert not vma_feed.events
 
 
+async def test_longer_translation_only_extends_revision_history(
+    vma_feed: VmaFeed, cap_alert: dict, freezer
+) -> None:
+    """Keep A's longer public expiry private without prolonging its Swedish alert."""
+    feed = vma_feed
+    feed.listen(
+        "krisinformation_expired_alert",
+        "krisinformation_missing_alert",
+        "krisinformation_translated_alert",
+    )
+    swedish = cap_alert["info"][0]
+    english = {
+        **swedish,
+        "language": "en-US",
+        "description": "Unselected language text",
+        "expires": "2026-12-04T10:00:00Z",
+    }
+    bilingual = {**cap_alert, "info": [english, swedish]}
+    private = followup(bilingual, "Update", "private", "2026-12-01T10:03:00Z")
+    private["scope"] = "Private"
+    for block in private["info"]:
+        block.update(description="Private text", expires="2026-12-05T10:00:00Z")
+    other = {
+        **deepcopy(cap_alert),
+        "identifier": "message-b",
+        "incidents": "incident-b",
+    }
+    other["info"][0]["expires"] = "2026-12-02T12:00:00Z"
+    await feed.start(snapshot(other))
+    history = feed.coordinator._history
+    original_b = deepcopy(history.records["incident-b"])
+
+    await feed.poll(snapshot(other, private, bilingual))
+    _assert_active(feed, bilingual, other)
+    assert _events(feed) == [(NEW, cap_alert["identifier"])]
+    until = datetime.fromisoformat(english["expires"]).timestamp()
+    assert history.records["incident-a"]["until"] == until
+    assert history.records["incident-b"] == original_b
+
+    # Neither the alternate texts nor internal retention metadata belong to HA.
+    expected = {
+        **cap_alert,
+        "incident_id": "incident-a",
+        "environment": "production",
+        "info": {
+            **swedish,
+            "effective": None,
+            "onset": None,
+            "headline": None,
+            "contact": None,
+            "resource": [],
+        },
+    }
+    registry = er.async_get(feed.hass)
+    for row in er.async_entries_for_config_entry(registry, feed.entry.entry_id):
+        state = feed.hass.states.get(row.entity_id)
+        assert state is not None
+        alerts = {item["incident_id"]: item for item in state.attributes["alerts"]}
+        assert alerts["incident-a"] == expected
+        assert "Private text" not in str(state.attributes)
+        assert english["description"] not in str(state.attributes)
+
+    freezer.move_to(swedish["expires"])
+    await feed.poll(snapshot(bilingual, other, timestamp=swedish["expires"]))
+    _assert_active(feed, other)
+    assert history.records["incident-a"]["until"] == until
+    assert history.records["incident-b"] == original_b
+    assert _events(feed) == [
+        (NEW, cap_alert["identifier"]),
+        ("krisinformation_expired_alert", cap_alert["identifier"]),
+    ]
+    for event in feed.events:
+        context = {"config_entry_id", "source", "revision", "reason", "confirmed"}
+        assert {k: v for k, v in event.data.items() if k not in context} == expected
+        assert "Private text" not in str(event.data)
+        assert english["description"] not in str(event.data)
+    assert feed.events[-1].data["confirmed"] is False
+
+
 async def test_history_is_scoped_pruned_and_has_no_message_text(
     vma_feed: VmaFeed, cap_alert: dict, freezer
 ) -> None:

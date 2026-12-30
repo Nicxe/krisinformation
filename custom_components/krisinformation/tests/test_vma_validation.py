@@ -563,3 +563,47 @@ async def test_canceled_future_alert_stays_closed(
     await feed.poll(snapshot(timestamp=info["expires"]))
     assert not feed.coordinator._history.records
     assert not feed.events
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("scheduled", [False, True])
+async def test_cancellation_survives_language_switch(
+    vma_feed: VmaFeed, cap_alert: dict, freezer, split: bool, scheduled: bool
+) -> None:
+    """A later expiry in another language protects an already closed incident."""
+    feed = vma_feed
+    swedish = cap_alert["info"][0]
+    if scheduled:
+        swedish.update(onset="2026-12-01T10:30:00Z")
+    english = {
+        **swedish,
+        "language": "en-US",
+        "expires": "2026-12-03T12:00:00+01:00",
+    }
+    if split:
+        messages = [{**cap_alert, "info": [english]}, cap_alert]
+    else:
+        messages = [{**cap_alert, "info": [swedish, english]}]
+    cancel = followup(cap_alert, "Cancel", "closed", "2026-12-01T10:01:00Z")
+    await feed.start(snapshot(cancel))
+    freezer.move_to("2026-12-01T10:06:00Z")
+    await feed.poll(snapshot(*messages, timestamp="2026-12-01T10:06:00Z"))
+    _assert_states(feed, "0", "off")
+    freezer.move_to("2026-12-01T10:07:00Z")
+    feed.http.clear_requests()
+    feed.http.get(feed.url, json=snapshot(timestamp="2026-12-01T10:07:00Z"))
+    feed.hass.config_entries.async_update_entry(
+        feed.entry, options={**feed.entry.options, "language": "en-US"}
+    )
+    await feed.hass.async_block_till_done()
+    assert feed.coordinator.options["language"] == "en-US"
+    _assert_states(feed, "0", "off")
+    for now in ("2026-12-02T11:01:00Z", "2026-12-03T10:59:59Z"):
+        freezer.move_to(now)
+        await feed.poll(snapshot(*messages, timestamp=now))
+        assert not feed.events
+        _assert_states(feed, "0", "off")
+    freezer.move_to("2026-12-03T11:00:00Z")
+    await feed.poll(snapshot(timestamp="2026-12-03T11:00:00Z"))
+    assert not feed.coordinator._history.records
+    assert not feed.events
