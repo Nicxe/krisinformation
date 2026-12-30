@@ -156,7 +156,11 @@ can leave the binary sensor on if other incidents remain active. Severity
 filters affect the sensor, while events cover the selected area.
 If an active incident is represented only by an Update or Cancel with a
 future send time, or an Update whose validity has not started yet, the VMA
-poll fails temporarily. The last comparison survives. An original revision
+poll fails temporarily. The last comparison and accepted SR time survive.
+For an otherwise valid future Update, only its retention cutoff for the
+affected active incident is kept separately. A later cancellation can then
+protect that incident through the Update's expiry, even across a restart
+with a readable checkpoint. An original revision
 still present and valid can remain active. A genuine gap still counts as
 missing. After reload an unexpired checkpoint can prevent a premature clear
 but never makes an incident active on its own.

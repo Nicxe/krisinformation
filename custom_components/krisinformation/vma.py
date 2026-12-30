@@ -15,6 +15,14 @@ class InvalidFeed(ValueError):
     """The snapshot cannot safely replace the last successful one."""
 
 
+class FutureReplacement(InvalidFeed):
+    """The snapshot is incomplete, but a validated Update can outlive a Cancel."""
+
+    def __init__(self, deferred: dict[str, dict]) -> None:
+        super().__init__("Only a future replacement of an active VMA is present")
+        self.deferred = deferred
+
+
 def parse_time(value: Any) -> datetime:
     """Compare only timestamps with explicit offsets."""
     if not isinstance(value, str) or not _TIMESTAMP.fullmatch(value):
@@ -309,7 +317,8 @@ def resolve_incidents(
     next_history = {k: v for k, v in history.items() if v["until"] > now.timestamp()}
     # An early replacement alone is not evidence that the prior warning
     # disappeared. After reload only the unexpired boundary is available.
-    for incident in pending_replacements.difference(revisions):
+    active_replacements: set[str] = set()
+    for incident in pending_replacements:
         prior = next_history.get(incident)
         if (
             prior
@@ -317,7 +326,10 @@ def resolve_incidents(
             and prior["expires"] > now.timestamp()
             and (previous is None or incident in previous)
         ):
-            raise InvalidFeed("Only a future replacement of an active VMA is present")
+            active_replacements.add(incident)
+    # A shared Update may replace two active incidents even if the response
+    # retains only one original. Both need protection if a Cancel follows.
+    incomplete = bool(active_replacements.difference(revisions))
 
     for incident, candidates in sorted(revisions.items()):
         referenced = {ref for item in candidates for ref in _reference_ids(item)}
@@ -397,11 +409,15 @@ def resolve_incidents(
         key: row for key, row in future.items() if row["until"] > now.timestamp()
     }
     for message in deferred:
+        if incomplete and message["msgType"] != "Update":
+            continue
         sent = parse_time(message["sent"]).timestamp()
         until = retention_expiry(message)
         if until <= now.timestamp():
             continue
         for incident in set(message["incidents"].split()):
+            if incomplete and incident not in active_replacements:
+                continue
             # Incident tokens cannot contain whitespace. Equal send times
             # have the same retention cutoff, so keep only the longest one.
             key = f"{incident} {sent}"
@@ -414,19 +430,24 @@ def resolve_incidents(
                     "until": until,
                     "replaced": [],
                 }
-    future.clear()
+    compacted: dict[str, dict] = {}
     longest: dict[str, float] = {}
     for key, row in sorted(pending.items(), key=lambda item: item[1]["sent"]):
         incident = key.partition(" ")[0]
         prior = next_history.get(incident)
-        if prior and row["sent"] <= prior["sent"]:
+        # A rejected poll cannot consume a cutoff from an earlier valid one.
+        if not incomplete and prior and row["sent"] <= prior["sent"]:
             if row["until"] > prior["until"]:
                 next_history[incident] = {**prior, "until": row["until"]}
         elif incident not in longest or row["until"] > longest[incident]:
             # An earlier send with a longer lifetime already covers this
             # cutoff for every possible future cancellation.
             longest[incident] = row["until"]
-            future[key] = row
+            compacted[key] = row
+    if incomplete:
+        raise FutureReplacement(compacted)
+    future.clear()
+    future.update(compacted)
     history.clear()
     history.update(next_history)
     return selected

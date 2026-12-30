@@ -95,6 +95,7 @@ from .retry import remove_retries, source_retry
 from .revision_history import RevisionHistory, fallback_key
 from .runtime_data import EntryGuard, KrisinformationRuntimeData
 from .vma import (
+    FutureReplacement,
     InvalidFeed,
     continuing_fallbacks,
     expired,
@@ -700,7 +701,15 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                 )
                 raise UpdateFailed("VMA snapshot predates the last successful one")
             normalized = self._normalize_data({"alerts": records}, self._get_language())
-            result = self._process_snapshot(normalized, records=records)
+            try:
+                result = self._process_snapshot(normalized, records=records)
+            except FutureReplacement as err:
+                # The SR clock, incident history and listeners keep the last
+                # accepted snapshot. Only remember how long a Cancel must last.
+                if err.deferred != self._history.deferred:
+                    self._history.deferred = err.deferred
+                    self._schedule_revision_save()
+                raise
         except TimeoutError:
             self._entry_guard.ensure_current(self)
             self.health.failure("timeout")
@@ -759,6 +768,10 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             return
         for message, reason in delivery.events:
             self._publish_event(message, reason)
+        self._schedule_revision_save()
+
+    @callback
+    def _schedule_revision_save(self) -> None:
         # Own the write independently of the scheduled refresh. A reload
         # drains the writer even if it cancels that refresh.
         self.config_entry.async_create_task(
