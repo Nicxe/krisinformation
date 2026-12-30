@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 import logging
 import re
 from typing import Any, Literal
@@ -29,6 +32,7 @@ from .runtime_data import EntryGuard
 ContentSource = Literal["news", "notices"]
 ContentItem = NewsItem | NoticeItem
 _VERSION = 2
+_HISTORY = f"{DOMAIN}_content_history"
 _LOGGER = logging.getLogger(__name__)
 _STORE_ERRORS = (
     HomeAssistantError,
@@ -77,6 +81,29 @@ def _valid_snapshot(snapshot: Any) -> bool:
     )
 
 
+@dataclass
+class _ContentHistory:
+    """Keep delivered revisions and their write order across entry reloads."""
+
+    state: dict[str, Any] = field(default_factory=dict)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    writer: asyncio.Task[None] | None = None
+    save_failed: bool = False
+
+    async def drain(self) -> None:
+        """A scheduled refresh may be canceled while its write is in flight."""
+        if self.writer is not None:
+            await asyncio.shield(self.writer)
+            self.writer = None
+
+    @asynccontextmanager
+    async def access(self) -> AsyncIterator[None]:
+        """Serialize reads and writes for both sources, even after cancellation."""
+        async with self.lock:
+            await self.drain()
+            yield
+
+
 class ContentEventTracker:
     """Diff filtered API snapshots and persist fingerprints across restarts."""
 
@@ -88,8 +115,11 @@ class ContentEventTracker:
         self._store: Store[dict[str, Any]] = Store(
             hass, 1, f"{DOMAIN}.{entry_id}.content_events", atomic_writes=True
         )
-        self._state: dict[str, Any] = {}
-        self._lock = asyncio.Lock()
+        self._entries = hass.data.setdefault(_HISTORY, {})
+        self._history: _ContentHistory = self._entries.setdefault(
+            entry_id, _ContentHistory()
+        )
+        self._state = self._history.state
         self._guard = guard
         self._closed = False
         self._pending: dict[
@@ -97,48 +127,67 @@ class ContentEventTracker:
         ] = {}
         self._cancel_start: CALLBACK_TYPE | None = None
         self._writable = False
-        self._save_failed = False
 
     @property
     def storage_healthy(self) -> bool:
         """Return whether the on-disk history can be used across restarts."""
-        return self._writable and not self._save_failed
+        return self._writable and not self._history.save_failed
 
     async def async_load(self) -> None:
         """Keep valid snapshots but never overwrite data we could not read."""
+        async with self._history.access():
+            await self._async_read()
+
+    async def _async_read(self) -> None:
         try:
             loaded = await self._store.async_load()
         except _STORE_ERRORS:
             _LOGGER.warning("Cannot read content history, tracking changes in memory")
             return
         if loaded is None:
-            self._writable = True
-            return
+            loaded = {}
         if isinstance(loaded, dict):
-            self._state = {
+            valid = {
                 source: snapshot
                 for source, snapshot in loaded.items()
                 if source in _EVENT_TYPES and _valid_snapshot(snapshot)
             }
-            self._writable = len(self._state) == len(loaded)
+            for source, snapshot in valid.items():
+                # This process may already have dispatched a newer revision.
+                self._state.setdefault(source, snapshot)
+            self._writable = len(valid) == len(loaded)
+            if self._writable:
+                self._history.save_failed = self._state != valid
         if not self._writable:
             _LOGGER.warning("Cannot read content history, tracking changes in memory")
 
     async def _async_save(self) -> None:
-        """Retry failed saves on the next successful poll, even if unchanged."""
+        """Hand off an immutable-by-convention snapshot before the next yield."""
         if not self._writable:
             return
+        write = self._async_write(self._state.copy())
+        entry = self._hass.config_entries.async_get_entry(self._entry_id)
+        name = "Save Krisinformation content history"
+        self._history.writer = (
+            entry.async_create_task(self._hass, write, name, eager_start=True)
+            if entry is not None
+            else self._hass.async_create_task(write, name, eager_start=True)
+        )
+        await self._history.drain()
+
+    async def _async_write(self, snapshot: dict[str, Any]) -> None:
+        """Verify the write so a subsequent successful poll can retry it."""
         try:
-            await self._store.async_save(self._state.copy())
+            await self._store.async_save(snapshot)
             # Core may log a write failure without raising it to the caller.
-            saved = await self._store.async_load() == self._state
+            saved = await self._store.async_load() == snapshot
         except _STORE_ERRORS:
             saved = False
-        if not saved and not self._save_failed:
+        if not saved and not self._history.save_failed:
             _LOGGER.warning("Cannot save content history, tracking changes in memory")
-        elif saved and self._save_failed:
+        elif saved and self._history.save_failed:
             _LOGGER.info("Content history storage recovered")
-        self._save_failed = not saved
+        self._history.save_failed = not saved
 
     async def async_close(self) -> None:
         """Discard undelivered snapshots and wait for any active save on unload."""
@@ -146,16 +195,18 @@ class ContentEventTracker:
         if self._cancel_start is not None:
             self._cancel_start()
             self._cancel_start = None
-        async with self._lock:
+        async with self._history.access():
             self._pending.clear()
 
     async def async_remove(self) -> None:
         """Remove only this entry's history on permanent deletion."""
         await self.async_close()
-        try:
-            await self._store.async_remove()
-        except _STORE_ERRORS:
-            _LOGGER.warning("Cannot remove content history")
+        async with self._history.access():
+            self._entries.pop(self._entry_id, None)
+            try:
+                await self._store.async_remove()
+            except _STORE_ERRORS:
+                _LOGGER.warning("Cannot remove content history")
 
     @property
     def _active(self) -> bool:
@@ -164,7 +215,7 @@ class ContentEventTracker:
     async def _async_started(self, hass: HomeAssistant) -> None:
         """Deliver the latest snapshots after automation startup."""
         self._cancel_start = None
-        async with self._lock:
+        async with self._history.access():
             while self._pending and self._active and hass.state is CoreState.running:
                 source, snapshot = self._pending.popitem()
                 await self._async_apply(source, *snapshot)
@@ -178,7 +229,7 @@ class ContentEventTracker:
         unfiltered_ids: frozenset[str] = frozenset(),
     ) -> None:
         """Emit lifecycle events for one successful filtered snapshot."""
-        async with self._lock:
+        async with self._history.access():
             if not self._active or self._hass.is_stopping:
                 return
             if self._hass.state in (CoreState.not_running, CoreState.starting):
@@ -213,7 +264,7 @@ class ContentEventTracker:
         previous: dict[str, str] = previous_source["items"]
         migrating = previous_source.get("version") != _VERSION
         if not migrating and current == previous:
-            if self._save_failed:
+            if self._history.save_failed:
                 await self._async_save()
             return
 
