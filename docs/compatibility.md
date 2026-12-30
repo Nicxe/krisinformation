@@ -214,8 +214,11 @@ or a description of `Sverige` still counts as national content.
 Across successful polls, only explicit, time-zone-aware `Updated` (news)
 and `ChangedDate` (notices) can delay an older edit. `Published` can still
 order duplicates within one response. Conflicting duplicates without
-comparable times invalidate the response. A single undated item, an equal
-edit time or an edit with no time zone can still change content immediately.
+comparable times invalidate the response. An invalid edit date or a value
+of the wrong type makes only the affected feed unavailable. The previous
+comparison survives. Missing, null and empty edit dates remain valid.
+A single undated item, an equal edit time or an edit with no time zone can
+still change content immediately.
 For unchanged editorial content, an earlier or missing edit time does not
 replace the last comparable edit time used for confirmation and the sensor
 display limit. The article attributes still show the latest response fields.

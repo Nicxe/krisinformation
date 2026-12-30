@@ -102,6 +102,15 @@ def _parse_datetime(value: Any) -> datetime | None:
         return None
 
 
+def _edit_datetime(value: Any) -> datetime | None:
+    """Distinguish a missing optional time from an invalid editorial revision."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or (parsed := _parse_datetime(value)) is None:
+        raise ValueError("Invalid content revision time")
+    return parsed
+
+
 def _display_time(value: datetime) -> datetime:
     """Keep legacy sorting and attributes separate from revision evidence."""
     return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
@@ -222,10 +231,6 @@ class NewsItem:
     @classmethod
     def from_api(cls, value: dict[str, Any]) -> NewsItem:
         identifier, content_id = _identity(value, "Identifier")
-        raw_updated = _api_value(value, "Updated")
-        updated = _parse_datetime(raw_updated)
-        if raw_updated not in (None, "") and updated is None:
-            raise ValueError("Invalid news revision time")
         return cls(
             identifier=identifier,
             content_id=content_id,
@@ -235,7 +240,7 @@ class NewsItem:
             body_text=html_to_text(_api_value(value, "BodyText")),
             push_message=_optional_text(_api_value(value, "PushMessage")),
             published=_parse_datetime(_api_value(value, "Published")),
-            updated=updated,
+            updated=_edit_datetime(_api_value(value, "Updated")),
             image_url=_optional_text(_api_value(value, "ImageLink")),
             web_url=_optional_text(_api_value(value, "Web")),
             language=_optional_text(_api_value(value, "Language")),
@@ -309,7 +314,7 @@ class NoticeItem:
             preamble=html_to_text(_api_value(value, "Preamble")),
             body_text=html_to_text(_api_value(value, "BodyText")),
             mobile_body=html_to_text(_api_value(value, "MobileBody")),
-            changed=_parse_datetime(_api_value(value, "ChangedDate")),
+            changed=_edit_datetime(_api_value(value, "ChangedDate")),
             image_url=_optional_text(_api_value(value, "ImageLink")),
             image_caption=_optional_text(_api_value(value, "ImageCaption")),
             video_url=_optional_text(_api_value(value, "VideoUrl")),

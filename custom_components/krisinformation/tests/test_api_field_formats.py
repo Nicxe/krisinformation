@@ -600,3 +600,35 @@ async def test_valid_id_and_geography_variants(
         assert not by_id[identifier].areas
     assert by_id["numeric"].areas[0].type == "0"
     assert by_id["local"].areas[0].description == "Stockholms län"
+
+
+@pytest.mark.parametrize(
+    "source,field", [("news", "Updated"), ("notices", "ChangedDate")]
+)
+@pytest.mark.parametrize("camelcase", [False, True])
+async def test_optional_edit_times_preserve_legacy_display(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    source: str,
+    field: str,
+    camelcase: bool,
+) -> None:
+    """Missing dates and supported times without an offset remain valid."""
+    rows = [
+        {"ContentId": 1},
+        {"ContentId": 2, field: None},
+        {"ContentId": 3, field: ""},
+        {"ContentId": 4, field: "2026-12-01T10:00:00"},
+    ]
+    aioclient_mock.get(
+        _SOURCE_URLS[source], json=_camelcase(rows) if camelcase else rows
+    )
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+    items = await getattr(client, f"async_get_{source}")(language="sv-SE")
+    key = "updated" if source == "news" else "changed"
+    assert {item.identifier: item.as_dict()[key] for item in items} == {
+        "1": None,
+        "2": None,
+        "3": None,
+        "4": "2026-12-01T10:00:00+00:00",
+    }
