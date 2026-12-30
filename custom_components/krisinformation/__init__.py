@@ -328,8 +328,22 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     remove_retries(hass, entry.entry_id)
     _remove_reminder(hass, entry)
     hass.data[_REMINDER_FAILURES].discard(entry.entry_id)
-    await RevisionHistory(hass, entry.entry_id, "", "").async_remove()
-    await ContentEventTracker(hass, entry.entry_id).async_remove()
+    runtime = getattr(entry, "runtime_data", None)
+    if runtime is None:
+        history = RevisionHistory(hass, entry.entry_id, "", "")
+        tracker = ContentEventTracker(hass, entry.entry_id)
+    else:
+        # Core can still remove the entry after a platform failed to unload.
+        # Stop late responses and use the original locks and pending timers.
+        for source in (
+            runtime.vma_coordinator,
+            runtime.news_coordinator,
+            runtime.notices_coordinator,
+        ):
+            source._entry_guard.close()
+        history = runtime.vma_coordinator._history
+        tracker = runtime.event_tracker
+    await asyncio.gather(history.async_remove(), tracker.async_remove())
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):

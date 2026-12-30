@@ -10,6 +10,7 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant.common import async_fire_time_changed
 
@@ -456,6 +457,115 @@ async def test_source_time_scope_and_removal(
     removed = RevisionHistory(feed.hass, entry.entry_id, "production", "Stockholm")
     await removed.async_load()
     assert removed.source_time is None
+
+
+@pytest.mark.parametrize(
+    "denied",
+    [
+        (),
+        ("vma_source_times",),
+        ("vma_revisions",),
+        ("content_events",),
+        ("vma_source_times", "vma_revisions"),
+    ],
+)
+async def test_entry_removes_histories_independently(
+    vma_feed: VmaFeed,
+    cap_alert: dict,
+    hass_storage: dict,
+    monkeypatch,
+    caplog,
+    freezer,
+    denied: tuple[str, ...],
+) -> None:
+    """Attempt each file once even if another removal fails during entry deletion."""
+    feed = vma_feed
+    entry_id = feed.entry.entry_id
+    prefix = f"{DOMAIN}.{entry_id}."
+    warnings = {
+        "vma_source_times": "Cannot remove VMA source times",
+        "vma_revisions": "Cannot remove VMA revision history",
+        "content_events": "Cannot remove content history",
+    }
+    await feed.start(snapshot(cap_alert))
+    async_fire_time_changed(feed.hass)
+    await feed.hass.async_block_till_done()
+    assert all(prefix + name in hass_storage for name in warnings)
+    other = f"{DOMAIN}.other.vma_revisions"
+    untouched = hass_storage[other] = deepcopy(hass_storage[prefix + "vma_revisions"])
+    # Leave an hourly checkpoint pending when Home Assistant unloads the entry.
+    now = datetime.fromisoformat(CAP_TIME) + timedelta(minutes=1)
+    freezer.move_to(now)
+    await feed.poll(snapshot(cap_alert, timestamp=now.isoformat()))
+    original = Store.async_remove
+    attempts = []
+
+    async def remove(store: Store) -> None:
+        if store.key.startswith(prefix):
+            name = store.key.removeprefix(prefix)
+            attempts.append(name)
+            if name in denied:
+                raise PermissionError("private storage path")
+        await original(store)
+
+    monkeypatch.setattr(Store, "async_remove", remove)
+    await feed.hass.config_entries.async_remove(entry_id)
+    await feed.hass.async_block_till_done()
+    freezer.move_to(now + timedelta(hours=2))
+    async_fire_time_changed(feed.hass)
+    await feed.hass.async_block_till_done()
+    assert feed.hass.config_entries.async_get_entry(entry_id) is None
+    assert Counter(attempts) == Counter(warnings.keys())
+    assert {name for name in warnings if prefix + name in hass_storage} == set(denied)
+    assert hass_storage[other] is untouched
+    assert not feed.events
+    assert "private storage path" not in caplog.text
+    for name, message in warnings.items():
+        assert caplog.messages.count(message) == int(name in denied)
+
+
+async def test_permanent_removal_after_failed_unload(
+    vma_feed: VmaFeed, cap_alert: dict, hass_storage: dict, monkeypatch, freezer
+) -> None:
+    """A pending checkpoint must not recreate data after a failed platform unload."""
+    feed = vma_feed
+    entry_id = feed.entry.entry_id
+    prefix = f"{DOMAIN}.{entry_id}."
+    await feed.start(snapshot(cap_alert))
+    async_fire_time_changed(feed.hass)
+    await feed.hass.async_block_till_done()
+    assert prefix + "vma_source_times" in hass_storage
+    now = datetime.fromisoformat(CAP_TIME) + timedelta(minutes=1)
+    freezer.move_to(now)
+    await feed.poll(snapshot(cap_alert, timestamp=now.isoformat()))
+    manager = feed.hass.config_entries
+    unload = manager.async_unload_platforms
+
+    async def fail_unload(entry, platforms):
+        await unload(entry, platforms)
+        raise RuntimeError("Simulated platform unload failure")
+
+    monkeypatch.setattr(manager, "async_unload_platforms", fail_unload)
+    runtime = feed.entry.runtime_data
+    result = await manager.async_remove(entry_id)
+    await feed.hass.async_block_till_done()
+    assert result["require_restart"]
+    assert manager.async_get_entry(entry_id) is None
+    assert not any(key.startswith(prefix) for key in hass_storage)
+    feed.http.clear_requests()
+    for source in (
+        runtime.vma_coordinator,
+        runtime.news_coordinator,
+        runtime.notices_coordinator,
+    ):
+        await source.async_refresh()
+        assert not source.last_update_success
+    assert feed.http.call_count == 0
+    freezer.move_to(now + timedelta(hours=2))
+    async_fire_time_changed(feed.hass)
+    await feed.hass.async_block_till_done()
+    assert not any(key.startswith(prefix) for key in hass_storage)
+    assert not feed.events
 
 
 async def test_source_time_coalesces_unchanged_polls(

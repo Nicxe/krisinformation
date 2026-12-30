@@ -243,7 +243,15 @@ class RevisionHistory:
             self._time_writable = False
 
     async def async_remove(self) -> None:
-        """Discard the entry's clocks only on permanent removal."""
+        """Stop pending writes and attempt each file on permanent removal."""
+        self._time_writable = False
+        await self.async_close()
         self._entry_times.pop(self._entry_id, None)
-        await self._time_store.async_remove()
-        await self.store.async_remove()
+        for store, label in (
+            (self._time_store, "source times"),
+            (self.store, "revision history"),
+        ):
+            try:
+                await store.async_remove()
+            except _STORE_ERRORS:
+                _LOGGER.warning("Cannot remove VMA %s", label)

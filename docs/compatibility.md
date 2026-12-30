@@ -57,8 +57,11 @@ repeated failures, retries are spaced at least five minutes apart during
 normal polling. Storage failures alone do not mark VMA unavailable.
 An unreadable time or one over a minute
 ahead of the local clock is ignored on load. The integration keeps other
-valid times and uses memory for new values, preserving the file. Removing
-the entry discards its clocks. No CAP text or event baseline is restored.
+valid times and uses memory for new values, preserving the file.
+Permanent entry removal clears the in-memory clocks and attempts to delete
+the source times, revision history and content history separately. If a
+file cannot be deleted, it may remain on disk. The integration logs a
+warning and still tries the other files. No CAP text or event baseline is restored.
 Revision boundaries are scoped by entry, environment and area. They survive
 reloads when storage works, normally for at least 24 hours and through
 the latest known expiry. If a superseded alert first appears while its
