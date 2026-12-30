@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from datetime import datetime, timedelta
 import logging
 from typing import Any
 from unittest.mock import MagicMock
@@ -11,7 +13,7 @@ from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.krisinformation import event_tracker
@@ -22,6 +24,9 @@ from custom_components.krisinformation.const import (
     PRODUCTION_BASE_URL,
 )
 from custom_components.krisinformation.helpers import news_unique_id, notices_unique_id
+from custom_components.krisinformation.revision_history import RevisionHistory
+
+from .cap import CAP_TIME
 
 
 @pytest.fixture
@@ -148,3 +153,102 @@ async def test_write_failures_recover_on_unchanged_refresh(
     assert caplog.text.count("Content history storage recovered") == 1
     for source in ("news", "notices"):
         assert len(history_store.async_load.return_value[source]["items"]) == 2
+
+
+async def test_failed_hourly_clock_write_retries_unchanged_time(
+    hass: HomeAssistant, freezer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A silent hourly write failure must not acknowledge the old stored time."""
+    history = RevisionHistory(hass, "clock", "production", "Stockholm")
+    await history.async_load()
+    start = datetime.fromisoformat(CAP_TIME)
+    freezer.move_to(start)
+    history.remember_time(start, content_changed=True)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    store = history._time_store
+    initial = await store.async_load()
+    assert list(initial.values()) == [start.isoformat()]
+
+    save = store.async_save
+    attempts = []
+
+    async def drop_first_write(data):
+        attempts.append(data)
+        if len(attempts) > 1:
+            await save(data)
+
+    monkeypatch.setattr(store, "async_save", drop_first_write)
+    later = start + timedelta(minutes=1)
+    freezer.move_to(later)
+    history.remember_time(later, content_changed=False)
+    freezer.tick(timedelta(hours=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert len(attempts) == 1
+    assert await store.async_load() == initial
+    assert history.source_time == later
+
+    history.remember_time(later, content_changed=False)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert list((await store.async_load()).values()) == [later.isoformat()]
+    await history.async_close()
+    assert len(attempts) == 2
+
+
+@pytest.mark.parametrize("fail_first", [False, True], ids=["unload", "early-retry"])
+async def test_newer_clock_during_inflight_write(
+    hass: HomeAssistant, freezer, monkeypatch: pytest.MonkeyPatch, fail_first: bool
+) -> None:
+    """Unload or a failed checkpoint must flush the newer time before the hour."""
+    history = RevisionHistory(hass, "clock", "production", "Stockholm")
+    await history.async_load()
+    store = history._time_store
+    save = store.async_save
+    started = asyncio.Event()
+    release = asyncio.Event()
+    writes = []
+
+    async def delay_write(data):
+        writes.append(list(data.values()))
+        if len(writes) == 1:
+            started.set()
+            await release.wait()
+            if fail_first:
+                return
+        await save(data)
+
+    monkeypatch.setattr(store, "async_save", delay_write)
+    start = datetime.fromisoformat(CAP_TIME)
+    later = start + timedelta(minutes=1)
+    freezer.move_to(start)
+    history.remember_time(start, content_changed=True)
+    async_fire_time_changed(hass)
+    closing = None
+    try:
+        async with asyncio.timeout(3):
+            await started.wait()
+            # The next poll's revision check must not wait on the clock store.
+            await history.async_save()
+        freezer.move_to(later)
+        history.remember_time(later, content_changed=False)
+        if not fail_first:
+            closing = asyncio.create_task(history.async_close())
+            await asyncio.sleep(0)
+            assert not closing.done()
+    finally:
+        release.set()
+    if closing is not None:
+        await closing
+    else:
+        await hass.async_block_till_done()
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    assert list((await store.async_load()).values()) == [later.isoformat()]
+    if closing is None:
+        await history.async_close()
+    freezer.tick(timedelta(hours=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert writes == [[start.isoformat()], [later.isoformat()]]

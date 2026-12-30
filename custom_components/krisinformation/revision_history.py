@@ -8,8 +8,10 @@ import hashlib
 import logging
 import math
 
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
+from homeassistant.core import CALLBACK_TYPE, CoreState, Event, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -19,6 +21,7 @@ from .vma import parse_time
 _LOGGER = logging.getLogger(__name__)
 _SOURCE_TIMES = f"{DOMAIN}_vma_source_times"
 _CHECKPOINT_SECONDS = 3600
+_RETRY_SECONDS = 300
 _STORE_ERRORS = (
     HomeAssistantError,
     OSError,
@@ -68,12 +71,17 @@ class RevisionHistory:
         self._time_store = Store(
             hass, 1, f"{DOMAIN}.{entry_id}.vma_source_times", atomic_writes=True
         )
+        self._hass = hass
         self._entry_id = entry_id
         self._entry_times = hass.data.setdefault(_SOURCE_TIMES, {})
         self._times: dict[str, datetime] = self._entry_times.setdefault(entry_id, {})
         self._time_writable = False
-        self._time_pending = False
-        self._advanced = False
+        self._saved_times: dict[str, datetime] = {}
+        self._time_failures = 0
+        self._time_lock = asyncio.Lock()
+        self._queued_change: bool | None = None
+        self._cancel_time: CALLBACK_TYPE | None = None
+        self._cancel_final: CALLBACK_TYPE | None = None
         self.records: dict[str, dict] = {}
         self._saved: dict[str, dict] = {}
         self._lock = asyncio.Lock()
@@ -97,6 +105,7 @@ class RevisionHistory:
                     self._time_writable = False
                     continue
                 # The running HA instance may know more than the last checkpoint.
+                self._saved_times[scope] = value
                 self._times[scope] = max(value, self._times.get(scope, value))
         except _STORE_ERRORS:
             self._time_writable = False
@@ -151,35 +160,86 @@ class RevisionHistory:
     def source_time(self) -> datetime | None:
         return self._times.get(self._scope)
 
-    def _time_data(self) -> dict[str, str]:
-        self._time_pending = False
-        return {key: value.isoformat() for key, value in self._times.items()}
-
     def remember_time(self, timestamp: datetime, *, content_changed: bool) -> None:
         """Commit only after the whole response passes validation and entry checks."""
-        if self.source_time == timestamp and not (
-            self._time_pending and content_changed
-        ):
-            return
         self._times[self._scope] = timestamp
-        self._advanced = True
-        if not self._time_writable or (self._time_pending and not content_changed):
+        if not self._time_writable or self._times == self._saved_times:
             return
-        # Store also flushes on HA's final write. Never push a pending hourly
-        # checkpoint further out with a stream of unchanged one-minute polls.
-        self._time_pending = True
-        self._time_store.async_delay_save(
-            self._time_data, 0 if content_changed else _CHECKPOINT_SECONDS
-        )
+        if self._cancel_final is None:
+            self._cancel_final = self._hass.bus.async_listen_once(
+                EVENT_HOMEASSISTANT_FINAL_WRITE, self._async_final_write
+            )
+        if self._time_lock.locked():
+            # Coalesce responses during a slow write, keeping only the latest
+            # accepted times and whether any content changed in the meantime.
+            self._queued_change = content_changed or bool(self._queued_change)
+            return
+        self._schedule_checkpoint(content_changed)
+
+    def _schedule_checkpoint(self, content_changed: bool) -> None:
+        if self._cancel_time is not None:
+            # Keep the first deadline unless new content needs an earlier save.
+            if not content_changed or self._time_failures:
+                return
+            self._cancel_time()
+        delay = 0 if content_changed or self._time_failures else _CHECKPOINT_SECONDS
+        if self._time_failures > 1:
+            delay = _RETRY_SECONDS
+        self._cancel_time = async_call_later(self._hass, delay, self._async_checkpoint)
+
+    async def _async_checkpoint(self, _now: datetime) -> None:
+        self._cancel_time = None
+        if self._hass.state is CoreState.stopping:
+            # The final-write listener will flush the latest copy once.
+            return
+        async with self._time_lock:
+            await self._async_save_times()
+        queued, self._queued_change = self._queued_change, None
+        if (
+            queued is not None
+            and self._cancel_final is not None
+            and self._times != self._saved_times
+        ):
+            self._schedule_checkpoint(queued)
+
+    async def _async_save_times(self) -> None:
+        """Acknowledge only a verified copy, never a newer time received mid-write."""
+        if not self._time_writable or self._times == self._saved_times:
+            return
+        snapshot = self._times.copy()
+        data = {key: value.isoformat() for key, value in snapshot.items()}
+        try:
+            await self._time_store.async_save(data)
+            # During stop Core queues the write for its final-write phase.
+            if self._hass.state is CoreState.stopping:
+                return
+            # Some Core versions log a failed atomic write without raising.
+            if await self._time_store.async_load() != data:
+                raise OSError
+        except _STORE_ERRORS:
+            if not self._time_failures:
+                _LOGGER.warning("Cannot save VMA source times, keeping them in memory")
+            self._time_failures += 1
+            return
+        if self._time_failures:
+            _LOGGER.info("VMA source time storage recovered")
+        self._time_failures = 0
+        self._saved_times = snapshot
+
+    async def _async_final_write(self, _event: Event) -> None:
+        self._cancel_final = None
+        await self.async_close()
 
     async def async_close(self) -> None:
         self._writable = False
-        async with self._lock:
-            if self._time_writable and self._advanced:
-                try:
-                    await self._time_store.async_save(self._time_data())
-                except _STORE_ERRORS:
-                    _LOGGER.warning("Cannot save VMA source times on unload")
+        if self._cancel_time is not None:
+            self._cancel_time()
+            self._cancel_time = None
+        if self._cancel_final is not None:
+            self._cancel_final()
+            self._cancel_final = None
+        async with self._lock, self._time_lock:
+            await self._async_save_times()
             self._time_writable = False
 
     async def async_remove(self) -> None:

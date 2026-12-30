@@ -51,7 +51,11 @@ keeps that time in memory. An independent Home Assistant Store saves UTC
 times by hashed scope on the first accepted feed and on content changes.
 For time-only advances, writes are grouped for up to an hour. Unload and
 normal shutdown also flush pending changes. After an abrupt stop, only the
-last successful write is available. An unreadable time or one over a minute
+last successful write is available. Failed clock writes are retried on
+the next accepted response, even if its timestamp is unchanged. After
+repeated failures, retries are spaced at least five minutes apart during
+normal polling. Storage failures alone do not mark VMA unavailable.
+An unreadable time or one over a minute
 ahead of the local clock is ignored on load. The integration keeps other
 valid times and uses memory for new values, preserving the file. Removing
 the entry discards its clocks. No CAP text or event baseline is restored.

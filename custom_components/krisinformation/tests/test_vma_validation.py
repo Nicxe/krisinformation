@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant.common import async_fire_time_changed
@@ -530,6 +531,103 @@ async def test_unreadable_source_time_preserved(
     assert feed.entry.state is ConfigEntryState.SETUP_RETRY
     assert hass_storage[key] == original
     assert not feed.events
+
+
+async def test_source_time_retries_silent_write_error(
+    vma_feed: VmaFeed, cap_alert: dict, hass_storage: dict, monkeypatch
+) -> None:
+    """Recover a missing disk checkpoint when the next valid time is unchanged."""
+    from homeassistant.helpers import storage
+    from homeassistant.util.file import WriteError
+
+    feed = vma_feed
+    key = f"{DOMAIN}.{feed.entry.entry_id}.vma_source_times"
+    original = storage._FileStoreIO.async_write
+    failed = []
+
+    async def once(io, mode, json_data):
+        if io._key == key and not failed:
+            failed.append(key)
+            raise WriteError("simulated temporary failure")
+        await original(io, mode, json_data)
+
+    monkeypatch.setattr(storage._FileStoreIO, "async_write", once)
+    await feed.start(snapshot(cap_alert))
+    async_fire_time_changed(feed.hass)
+    await feed.hass.async_block_till_done()
+    assert failed == [key] and key not in hass_storage
+    await feed.poll(snapshot(timestamp="2026-12-01T10:04:59Z"))
+    _assert_invalid(feed)
+    assert key not in hass_storage
+    await feed.poll(snapshot(cap_alert))
+    async_fire_time_changed(feed.hass)
+    await feed.hass.async_block_till_done()
+    assert not feed.events and feed.coordinator.last_update_success
+    _assert_states(feed, "1", "on")
+    saved = hass_storage[key]
+    assert list(saved["data"].values()) == [
+        datetime.fromisoformat(CAP_TIME).isoformat()
+    ]
+    await feed.poll(snapshot(cap_alert))
+    async_fire_time_changed(feed.hass)
+    await feed.hass.async_block_till_done()
+    assert hass_storage[key] is saved
+
+
+async def test_source_time_repeated_failures_are_bounded(
+    vma_feed: VmaFeed, freezer, hass_storage: dict, monkeypatch, caplog
+) -> None:
+    """A persistent error should not cause a write or warning per response."""
+    hass = vma_feed.hass
+    start = datetime.fromisoformat(CAP_TIME)
+    freezer.move_to(start)
+    history = RevisionHistory(hass, "failures", "test", "Stockholm")
+    await history.async_load()
+    attempts = []
+    original = history._time_store.async_save
+
+    async def fail_twice(data):
+        attempts.append(data)
+        if len(attempts) <= 2:
+            raise OSError("private filesystem failure")
+        await original(data)
+
+    monkeypatch.setattr(history._time_store, "async_save", fail_twice)
+    for minute in range(8):
+        now = start + timedelta(minutes=minute)
+        freezer.move_to(now)
+        history.remember_time(now, content_changed=True)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        assert len(attempts) == (1 if minute == 0 else 2 if minute < 7 else 3)
+    saved = hass_storage[f"{DOMAIN}.failures.vma_source_times"]
+    assert list(saved["data"].values()) == [now.isoformat()]
+    assert caplog.text.count("Cannot save VMA source times") == 1
+    assert "private filesystem failure" not in caplog.text
+    await history.async_close()
+    assert len(attempts) == 3
+
+
+async def test_source_time_final_write_flushes_pending_clock(
+    vma_feed: VmaFeed, hass_storage: dict, freezer
+) -> None:
+    """HA can shut down without explicitly unloading the integration."""
+    hass = vma_feed.hass
+    start = datetime.fromisoformat(CAP_TIME)
+    freezer.move_to(start)
+    key = f"{DOMAIN}.shutdown.vma_source_times"
+    history = RevisionHistory(hass, "shutdown", "test", "Stockholm")
+    await history.async_load()
+    history.remember_time(start, content_changed=False)
+    assert key not in hass_storage
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
+    saved = hass_storage[key]
+    assert list(saved["data"].values()) == [start.isoformat()]
+    await history.async_close()
+    async_fire_time_changed(hass, start + timedelta(hours=2))
+    await hass.async_block_till_done()
+    assert hass_storage[key] is saved
 
 
 @pytest.mark.parametrize("reload_entry", [False, True])
