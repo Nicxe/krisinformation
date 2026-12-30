@@ -29,6 +29,7 @@ export function normalizeContentItems(items, sourceType, entityId, t) {
     const noticeType = text(item.notice_type);
     return {
       identifier: text(item.identifier) || text(item.content_id),
+      revision: text(item.revision),
       severity: 'Unknown',
       event: sourceType === 'news' ? t('news') : [t('notice'), noticeType].filter(Boolean).join(' '),
       area,
@@ -78,6 +79,7 @@ export function normalizeCapAlerts(alerts, language) {
       environment: text(alert.environment),
       details: text(info.details),
       identifier: text(alert.identifier),
+      revision: text(alert.revision),
       incident_id: text(alert.incident_id),
       ...normalizeLinks(info.links || alert.links, info.web || info.web_url || alert.url),
       source: text(alert.sender) || text(alert.source) || null,

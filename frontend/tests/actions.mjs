@@ -160,6 +160,99 @@ await withCardBrowser(async (page) => {
   assert.deepEqual(await calls(), [turnOn, turnOn], 'an error must not disable later actions');
 
   const gestures = { tap_action: modern, double_tap_action: legacy, hold_action: legacy };
+  for (const group_by of ['none', 'source']) {
+    const active = await mount({ group_by, tap_action: {action:'more-info'} });
+    await row('news').focus();
+    await page.keyboard.down('Space');
+    await active.evaluate(async (card) => {
+      const states = structuredClone(card.hass.states);
+      states[card.config.entity].attributes.alerts[0].sent = '2026-08-21T17:00:00+02:00';
+      card.hass = { ...card.hass, states };
+      await card.updateComplete;
+    });
+    await page.keyboard.up('Space');
+    await settle();
+    const opened = await moreInfo();
+    assert.ok(opened.length <= 1 && opened.every((id) => id === combinedConfig.news_entity),
+      'a newly prioritised VMA cannot inherit Space from news');
+  }
+
+  for (const change of ['config', 'target', 'user', 'incident', 'text', 'revision', 'sent',
+    'back', 'filter', 'focus', 'detach']) {
+    const active = await mount({tap_action: change === 'config' ? {action:'none'} : modern});
+    await active.evaluate(async (card) => {
+      const states = structuredClone(card.hass.states);
+      const message = states[card.config.entity].attributes.alerts[0];
+      message.incident_id = 'first';
+      states[card.config.news_entity].attributes.items[0].identifier = message.identifier;
+      card.hass = {...card.hass, user:{id:'a'}, states};
+      await card.updateComplete;
+    });
+    await vma.focus();
+    await page.keyboard.down('Space');
+    await active.evaluate(async (card, {change, modern}) => {
+      const button = card.shadowRoot.activeElement;
+      const states = structuredClone(card.hass.states);
+      const alerts = states[card.config.entity].attributes.alerts;
+      if (change === 'config') card.setConfig({...card.config, tap_action: modern});
+      if (change === 'target') card.config.tap_action.target.entity_id = ['light.other'];
+      if (change === 'user') card.hass = {...card.hass, user:{id:'b'}};
+      if (change === 'focus') { button.blur(); button.focus(); }
+      if (change === 'filter') card._activeSource = 'vma';
+      if (change === 'detach') { card.remove(); document.body.append(card); button.focus(); }
+      if (change === 'text') alerts[0].info.description = 'Corrected';
+      if (change === 'revision') alerts[0].revision = 'next';
+      if (change === 'sent') alerts[0].sent = '2026-08-21T10:01:00+02:00';
+      if (change === 'incident') alerts.unshift({...alerts[0], incident_id:'second'});
+      if (change === 'back') {
+        const before = card.hass;
+        card.hass = {...card.hass, states};
+        alerts[0].sent = '2026-08-21T17:00:00+02:00';
+        await card.updateComplete;
+        card.hass = before;
+      } else {
+        card.hass = {...card.hass, states};
+      }
+      await card.updateComplete;
+    }, {change, modern});
+    await page.keyboard.up('Space');
+    await settle();
+    assert.deepEqual(await calls(), [], change + ' cancels Space');
+    if (change === 'target') {
+      await active.evaluate((card, action) => card.setConfig({...card.config, tap_action: action}), modern);
+    }
+    await vma.first().press('Space');
+    assert.deepEqual(await calls(), [turnOn], change + ' allows a new activation');
+  }
+
+  const stable = await mount(gestures);
+  await vma.focus();
+  await page.keyboard.down('Space');
+  await page.keyboard.down('Space');
+  await stable.evaluate(async (card) => {
+    card.hass = {...card.hass, states: structuredClone(card.hass.states)};
+    await card.updateComplete;
+  });
+  await page.keyboard.up('Space');
+  assert.deepEqual(await calls(), [turnOn], 'an unchanged focused row handles Space once');
+  await vma.evaluate((button) => button.click());
+  assert.deepEqual(await calls(), [turnOn, turnOn], 'standalone assistive click still works');
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  assert.deepEqual(await calls(), [turnOn, turnOn, turnOn], 'ignore held Enter repeats');
+
+  const userChange = await mount(gestures);
+  await userChange.evaluate((card) => { card.hass.user = {id:'a'}; });
+  await vma.click();
+  await page.clock.runFor(90);
+  await userChange.evaluate(async (card) => {
+    card.hass = {...card.hass, user:{id:'b'}};
+    await card.updateComplete;
+  });
+  await settle();
+  assert.deepEqual(await calls(), [], 'pending tap cannot run as another user');
+
   await mount({ ...gestures, tap_action: { action: 'more-info' } });
   await vma.click();
   await page.clock.runFor(40);

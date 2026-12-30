@@ -27,9 +27,17 @@ export class KrisinformationAlertCard extends LitElement {
     this._reader.update(this);
   }
 
-  willUpdate() {
+  willUpdate(changed) {
+    const user = this.hass?.user?.id;
+    if (this._gestureUser !== user || changed.has('_activeSource')) this._gestures.clear();
+    this._gestureUser = user;
     // Invalidate the previous source's timestamp before painting the new state.
     this._reader.update(this);
+  }
+
+  updated() {
+    // Check intermediate renders too, in case rows move back before keyup.
+    this._gestures.checkSpace();
   }
 
   setConfig(config) {
@@ -438,7 +446,10 @@ export class KrisinformationAlertCard extends LitElement {
       >
         <button type="button" class="row-action"
           aria-label=${headline || description || t(sourceType)}
-          @keydown=${(e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); }}
+          .rowIdentity=${() => this._keyboardIdentity(item)}
+          @keydown=${(e) => this._gestures.keyDown(e)}
+          @keyup=${(e) => this._gestures.keyUp(e, (kind) => this._activate(kind, item))}
+          @blur=${(e) => this._gestures.blur(e)}
           @click=${(e) => { if (e.detail === 0 && !e.pointerType) this._activate('tap', item); }}
         ></button>
         ${showIcon ? html`<div class="icon-col ${isCompact ? 'compact' : ''}">${this._iconTemplate(item)}</div>` : html``}
@@ -503,6 +514,14 @@ export class KrisinformationAlertCard extends LitElement {
     } catch {
       if (this.config === config) this._actionError = this._t('action_failed');
     }
+  }
+
+  _keyboardIdentity(item) {
+    // Compare the full normalized row only during Space, including edits
+    // under the same ID. An unidentified row is valid for one render only.
+    if (!item.identifier) return item;
+    return JSON.stringify([item, this._environment(item.source_type, item),
+      this._activeSource, this.hass?.user?.id, this.config.tap_action]);
   }
 
   _alertKey(item, idx) {

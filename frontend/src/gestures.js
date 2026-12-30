@@ -9,6 +9,39 @@ function selectingText(node) {
 export class RowGestures {
   #active = new Map();
   #pending = new Map();
+  #space;
+
+  keyDown(event) {
+    if (event.key === 'Enter' && event.repeat) event.preventDefault();
+    if (event.key !== ' ') return;
+    // The browser would otherwise click whichever row owns this button on
+    // release, even when Lit has reused it for a different announcement.
+    event.preventDefault();
+    if (event.repeat) return;
+    const node = event.currentTarget;
+    this.#space = { node, identity: node.rowIdentity() };
+  }
+
+  checkSpace() {
+    const press = this.#space;
+    if (!press) return;
+    const { node, identity } = press;
+    if (!node.isConnected || node.getRootNode().activeElement !== node ||
+        node.rowIdentity() !== identity) this.#space = undefined;
+  }
+
+  blur(event) {
+    if (this.#space?.node === event.currentTarget) this.#space = undefined;
+  }
+
+  keyUp(event, fire) {
+    if (event.key !== ' ') return;
+    event.preventDefault();
+    this.checkSpace();
+    const press = this.#space;
+    this.#space = undefined;
+    if (press?.node === event.currentTarget) fire('tap');
+  }
 
   start(event, key) {
     if (event.button !== 0 || event.isPrimary === false) return;
@@ -66,6 +99,7 @@ export class RowGestures {
   }
 
   clear() {
+    this.#space = undefined;
     this.#active.clear();
     for (const pending of this.#pending.values()) clearTimeout(pending.timer);
     this.#pending.clear();
