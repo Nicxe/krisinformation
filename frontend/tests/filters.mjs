@@ -99,6 +99,49 @@ await withCardBrowser(async (page) => {
   assert.deepEqual(await counts(unusable), ['—', '—', '—', '—']);
   assert.equal(await unusable.locator('.alert, .filtered, .item-limit').count(), 0);
 
+  for (const [source, id, date, headline] of [
+    ['news', config.news_entity, 'updated', 'Exercise timetable'],
+    ['notices', config.notices_entity, 'changed', 'Training venue'],
+  ]) {
+    const mixed = sampleHass();
+    const state = mixed.states[id];
+    const valid = state.attributes.items[0];
+    const newest = { identifier: 'metadata', [date]: '2026-08-21T13:00:00+02:00' };
+    const onlySource = { filter_sources: ['vma', source], max_items: 1 };
+    for (const row of [newest, {
+      ...newest, headline: '  ', preamble: '\t', body_text: '\n',
+      web_url: 'not-a-link', areas: [{ description: 'Testby' }],
+    }]) {
+      state.state = '2';
+      state.attributes.latest = row;
+      state.attributes.items = [row, valid];
+      const card = await display(onlySource, mixed);
+      assert.deepEqual(await titles(card), [headline], source + ' keeps the first readable item');
+      assert.equal(await badge(card, source).getAttribute('data-status'), 'partial');
+      assert.deepEqual(await counts(card), ['2', '1', '1']);
+      assert.match(await limit(card).innerText(), /1 of 2/);
+      assert.equal(await card.evaluate((card, id) => card.hass.states[id].attributes.items.length, id), 2);
+    }
+
+    state.state = '1';
+    state.attributes.items = [newest];
+    const invalid = await mountCard(page, { type: config.type, [source + '_entity']: id }, mixed);
+    assert.equal(await badge(invalid, source).getAttribute('data-status'), 'invalid');
+    assert.equal(await invalid.locator('.alert, .filtered').count(), 0);
+
+    const url = 'https://example.org/information';
+    state.attributes.items = [{ ...newest, links: [{ url }] }];
+    const links = await display({ ...onlySource, collapse_details: false }, mixed);
+    assert.equal(await badge(links, source).getAttribute('data-status'), 'available');
+    assert.equal(await links.locator('.source-link').getAttribute('href'), url);
+
+    const fallback = source === 'news' ? { push_message: 'Exercise' } : { mobile_body: 'Exercise' };
+    state.attributes.items = [{ ...newest, preamble: ' ', body_text: ' ', ...fallback }];
+    const text = await display({ ...onlySource, collapse_details: false }, mixed);
+    assert.equal(await badge(text, source).getAttribute('data-status'), 'available');
+    assert.equal(await text.locator('.details-text').innerText(), 'Exercise');
+  }
+
   const binary = 'binary_sensor.local_active';
   const flat = { identifier: 'old', headline: 'Legacy drill', area: 'Testby' };
   const cap = { identifier: 'cap', info: [{ language: 'en', headline: 'CAP drill', area: 'Testby' }] };

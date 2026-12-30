@@ -13,6 +13,11 @@ function timestamp(...values) {
   return values.find((value) => Number.isFinite(value) || (typeof value === 'string' && value.trim())) ?? null;
 }
 
+function readableText(value) {
+  const content = text(value);
+  return content.trim() ? content : '';
+}
+
 function areaText(areas) {
   if (!Array.isArray(areas)) return text(areas);
   const names = areas.map((area) => {
@@ -36,16 +41,16 @@ export function normalizeContentItems(items, sourceType, entityId, t) {
       areas: area,
       sent: timestamp(item.updated, item.changed, item.published),
       published: timestamp(item.published, item.changed),
-      headline: text(item.headline),
-      description: text(item.preamble) || text(item.push_message),
-      details: text(item.body_text) || text(item.mobile_body),
+      headline: readableText(item.headline),
+      description: readableText(item.preamble) || readableText(item.push_message),
+      details: readableText(item.body_text) || readableText(item.mobile_body),
       ...normalizeLinks(item.links, item.web_url),
       source: text(item.sender_name) || 'Krisinformation.se',
       source_type: sourceType,
       _entity_id: entityId,
       _source_icon: contentIcon(sourceType, item),
     };
-  }).filter((item) => item.identifier || item.headline || item.details || item.description || item.links.length);
+  }).filter((item) => item.headline || item.details || item.description || item.links.length);
 }
 
 function contentIcon(sourceType, item) {
