@@ -68,20 +68,28 @@ function serviceCall(hass, action) {
   requireValid(record(data));
   if ('data' in action) requireValid(record(action.data) && !('service_data' in action));
   if ('service_data' in action) requireValid(record(action.service_data));
-  // Older editors wrote target: {} when the user selected no separate destination.
+  // HA's editor can write target: {} when there is no separate destination.
   if ('target' in action) requireValid(record(action.target));
   const target = action.target && Object.keys(action.target).length ? action.target : undefined;
   const description = hass.services?.[domain]?.[service];
   const embedded = Object.fromEntries(Object.entries(data).filter(([key]) => targetKeys.includes(key)));
+  const destinations = Object.keys(embedded);
   if ('target' in action && !target) {
     requireValid(Object.getPrototypeOf(action.target) === Object.prototype &&
-      record(description) && !description.target && !Object.keys(embedded).length);
+      record(description) && !description.target);
+    if (destinations.length) {
+      // Some services (e.g. homeassistant.update_entity) require concrete
+      // entity IDs in data instead of a target. Validate the IDs below.
+      requireValid(action.action === 'perform-action' && 'data' in action &&
+        !('target' in description) && description.fields?.entity_id?.required === true &&
+        destinations.length === 1 && destinations[0] === 'entity_id' && embedded.entity_id !== 'all');
+    }
   }
   if (target) {
     validateTarget(target);
     // Merging two destinations can silently replace a narrower target.
-    requireValid(Object.keys(embedded).length === 0);
-  } else if (Object.keys(embedded).length) {
+    requireValid(destinations.length === 0);
+  } else if (destinations.length) {
     validateTarget(embedded, action.action === 'call-service' && 'service_data' in action);
   } else {
     requireValid(record(description) && !description.target);
