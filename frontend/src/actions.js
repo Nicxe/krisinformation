@@ -31,8 +31,9 @@ function validateTarget(target, legacyData = false) {
 }
 
 export function confirmByDefault(action) {
-  // 2.6.0 ignored every perform-action, including direct script calls.
-  return action?.action === 'perform-action';
+  // 2.6.0 ignored perform-action and required service for call-service.
+  return action?.action === 'perform-action' ||
+    (action?.action === 'call-service' && action.service === undefined && nonempty(action.perform_action));
 }
 
 function confirmAction(action, user, label) {
