@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 import hashlib
 import json
@@ -67,8 +68,10 @@ class ContentEdits(Generic[_Item]):
         self._accepted: dict[str, _Item] = {}
         self._pending: dict[str, str] = {}
 
-    def select(self, items: tuple[_Item, ...], scope: str) -> tuple[_Item, ...]:
-        """Retain at most the last response and one candidate per current ID."""
+    def prepare(
+        self, items: tuple[_Item, ...], scope: str
+    ) -> tuple[tuple[_Item, ...], Callable[[], None]]:
+        """Stage a selection without affecting an entry that may replace this one."""
         accepted = {}
         pending = {}
         for item in items:
@@ -97,11 +100,16 @@ class ContentEdits(Generic[_Item]):
             if self._pending.get(key) != revision:
                 pending[key] = revision
                 accepted[key] = prior
-        self._scope = scope
-        self._accepted = accepted
-        self._pending = pending
-        if not pending:
-            return items
-        return tuple(
-            sorted(accepted.values(), key=lambda row: row.sort_datetime, reverse=True)
-        )
+
+        def commit() -> None:
+            self._scope = scope
+            self._accepted = accepted
+            self._pending = pending
+
+        if pending:
+            items = tuple(
+                sorted(
+                    accepted.values(), key=lambda row: row.sort_datetime, reverse=True
+                )
+            )
+        return items, commit

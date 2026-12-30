@@ -249,3 +249,89 @@ async def test_canceled_poll_cannot_undo_a_later_commit(
                 data["identifier"]: data["revision"]
             }
     assert len(phone) == 1
+
+
+@pytest.mark.parametrize("source", ["news", "notices"])
+@pytest.mark.parametrize("older", [False, True], ids=["newer", "earlier"])
+async def test_reload_discards_uncommitted_edit(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    news_response: list[dict],
+    notices_response: list[dict],
+    freezer,
+    delivery,
+    source: str,
+    older: bool,
+) -> None:
+    """A poll canceled behind the other source's write cannot affect a reload."""
+    entry, events, _ = delivery
+    news = source == "news"
+    field = "Updated" if news else "ChangedDate"
+    current = {
+        **(news_response if news else notices_response)[0],
+        field: "2026-12-01T10:05:00Z",
+        "Headline": "Current",
+    }
+    candidate = {
+        **current,
+        field: "2026-12-01T10:03:00Z" if older else "2026-12-01T10:06:00Z",
+        "Headline": "Canceled edit",
+    }
+
+    def respond(item: dict) -> None:
+        _responses(
+            aioclient_mock,
+            [item] if news else news_response[:1],
+            notices_response[:1] if news else [item],
+        )
+
+    def coordinator():
+        return getattr(entry.runtime_data, f"{source}_coordinator")
+
+    respond(current)
+    await coordinator().async_refresh()
+    await hass.async_block_till_done()
+    assert [event.data["headline"] for event in events] == ["Current"]
+    events.clear()
+
+    tracker = entry.runtime_data.event_tracker
+    save = tracker._store.async_save
+    process = tracker.async_process
+    writing = asyncio.Event()
+    queued = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold_write(data: dict) -> None:
+        writing.set()
+        await release.wait()
+        await save(data)
+
+    async def wait_for_other_feed(name, *args, **kwargs):
+        if name == source:
+            await writing.wait()
+            queued.set()
+        return await process(name, *args, **kwargs)
+
+    respond(candidate)
+    entry.async_on_unload(release.set)
+    with (
+        patch.object(tracker._store, "async_save", hold_write),
+        patch.object(tracker, "async_process", wait_for_other_feed),
+    ):
+        try:
+            freezer.tick(timedelta(seconds=NEWS_UPDATE_INTERVAL_SECONDS + 1))
+            async_fire_time_changed(hass)
+            async with asyncio.timeout(3):
+                await queued.wait()
+            # A previously unseen older edit still needs two completed polls.
+            respond(candidate if older else current)
+            assert await hass.config_entries.async_reload(entry.entry_id)
+        finally:
+            release.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert coordinator().data[0].headline == "Current"
+    respond(current)
+    await coordinator().async_refresh()
+    await hass.async_block_till_done()
+    assert coordinator().data[0].headline == "Current"
+    assert [event.data["source"] for event in events] == ["notices" if news else "news"]

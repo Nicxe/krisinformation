@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.core import CoreState, Event, HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 from pytest_homeassistant.common import MockConfigEntry
@@ -199,3 +199,22 @@ async def test_older_edit_survives_reload_with_the_same_filters(
         ("b", "new"),
         ("a", "updated"),
     ]
+
+
+@pytest.mark.parametrize("source", ["news", "notices"])
+@pytest.mark.parametrize("phase", [CoreState.starting, CoreState.stopping])
+async def test_abandoned_poll_cannot_confirm_older_edit(
+    feed, phase: CoreState, hass: HomeAssistant
+) -> None:
+    """A poll skipped at shutdown or replaced before startup is not evidence."""
+    _, older, poll, events, initial = feed
+    hass.set_state(phase)
+    try:
+        assert await poll(older) == ({"a": "Current"}, {"a": initial})
+    finally:
+        hass.set_state(CoreState.running)
+    assert await poll(older) == ({"a": "Current"}, {"a": initial})
+    assert not events
+    shown, _ = await poll(older)
+    assert shown == {"a": "Earlier"}
+    assert [event.data["reason"] for event in events] == ["updated"]
