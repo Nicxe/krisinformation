@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import datetime, timedelta
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -264,15 +265,16 @@ async def test_future_update_waits_until_effective(
     assert _events(vma_feed) == [(UPDATED, "later")]
 
 
-async def test_cancellation_precedes_effective_time_of_shared_alert(
-    vma_feed: VmaFeed, cap_alert: dict, freezer
+@pytest.mark.parametrize("start_field", ["effective", "onset"])
+async def test_cancellation_precedes_start_of_shared_alert(
+    vma_feed: VmaFeed, cap_alert: dict, freezer, start_field: str
 ) -> None:
     """Cancel only A before a shared warning takes effect beyond the first day."""
     feed = vma_feed
-    effective = "2026-12-02T12:00:00Z"
+    start = "2026-12-02T12:00:00Z"
     expiry = "2026-12-03T12:00:00Z"
     shared = {**cap_alert, "incidents": "incident-a incident-b"}
-    shared["info"][0].update(effective=effective, expires=expiry)
+    shared["info"][0].update({start_field: start, "expires": expiry})
     closed = followup(shared, "Cancel", "closed-a", "2026-12-01T10:01:00Z")
     closed["incidents"] = "incident-a"
     private = followup(cap_alert, "Update", "private", "2026-12-01T10:00:30Z")
@@ -285,8 +287,8 @@ async def test_cancellation_precedes_effective_time_of_shared_alert(
     assert _events(feed) == [(CANCELED, "closed-a")]
     feed.events.clear()
 
-    freezer.move_to(effective)
-    await feed.poll(snapshot(shared, timestamp=effective))
+    freezer.move_to(start)
+    await feed.poll(snapshot(shared, timestamp=start))
     _assert_active(feed, shared)
     assert _events(feed) == [(NEW, shared["identifier"])]
     assert feed.events[0].data["incident_id"] == "incident-b"
@@ -298,6 +300,37 @@ async def test_cancellation_precedes_effective_time_of_shared_alert(
     await feed.poll(snapshot(timestamp=expiry))
     _assert_active(feed)
     assert "incident-a" not in feed.coordinator._history.records
+
+
+@pytest.mark.parametrize(
+    ("effective", "onset", "expected"),
+    [
+        (None, "2026-12-01T11:10:00+01:00", "2026-12-01T10:10:00Z"),
+        ("2026-12-01T10:10:00Z", "2026-12-01T10:20:00Z", "2026-12-01T10:10:00Z"),
+        ("2026-12-01T10:20:00Z", "2026-12-01T10:10:00Z", "2026-12-01T10:20:00Z"),
+    ],
+)
+async def test_onset_only_controls_start_when_effective_is_absent(
+    vma_feed: VmaFeed,
+    cap_alert: dict,
+    freezer,
+    effective: str | None,
+    onset: str,
+    expected: str,
+) -> None:
+    """Keep the original start precedence for legitimate scheduled revisions."""
+    feed = vma_feed
+    cap_alert["info"][0].update(effective=effective, onset=onset)
+    await feed.start(snapshot())
+    before = datetime.fromisoformat(expected) - timedelta(seconds=1)
+    freezer.move_to(before)
+    await feed.poll(snapshot(cap_alert, timestamp=before.isoformat()))
+    _assert_active(feed)
+    assert not feed.events and not feed.coordinator._history.records
+    freezer.move_to(expected)
+    await feed.poll(snapshot(cap_alert, timestamp=expected))
+    _assert_active(feed, cap_alert)
+    assert _events(feed) == [(NEW, cap_alert["identifier"])]
 
 
 async def test_newer_update_can_start_after_cancellation(

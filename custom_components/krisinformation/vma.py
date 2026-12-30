@@ -231,8 +231,7 @@ def resolve_incidents(
         info = message["info"]
         start = info["effective"] or info["onset"]
         if message["msgType"] != "Cancel" and start and parse_time(start) > now:
-            if info["effective"]:
-                deferred.append(message)
+            deferred.append(message)
             continue
         for incident in sorted(set(message["incidents"].split())):
             revisions.setdefault(incident, []).append(message)
@@ -316,7 +315,7 @@ def resolve_incidents(
         }
         selected[incident] = {**latest, "incident_id": incident}
 
-    # A cancellation can precede the effective time of a revision it replaces.
+    # A cancellation can precede the start of a revision it replaces.
     # Extend only an existing boundary, including one accepted in this poll.
     # Never select a future message or let it displace a current revision.
     for message in deferred:
