@@ -638,14 +638,22 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             self.health.failure("invalid_response")
             raise UpdateFailed(f"Invalid VMA response: {err}") from err
 
-        await self._history.async_save()
-        self._entry_guard.ensure_current(self)
-        self.retry.success()
-        self.health.success()
+        # A delivered snapshot must survive a reload even if Core cancels
+        # the scheduled refresh while the revision store is still writing.
         self._history.remember_time(
             timestamp, content_changed=content != self._source_content
         )
         self._source_content = content
+        writer = self.config_entry.async_create_task(
+            self.hass,
+            self._history.async_save(),
+            "Save VMA revisions",
+            eager_start=True,
+        )
+        await asyncio.shield(writer)
+        self._entry_guard.ensure_current(self)
+        self.retry.success()
+        self.health.success()
         return result
 
     def _normalize_data(

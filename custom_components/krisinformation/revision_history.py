@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import hashlib
 import logging
@@ -19,7 +20,7 @@ from .const import DOMAIN
 from .vma import parse_time
 
 _LOGGER = logging.getLogger(__name__)
-_SOURCE_TIMES = f"{DOMAIN}_vma_source_times"
+_HISTORY = f"{DOMAIN}_vma_history"
 _CHECKPOINT_SECONDS = 3600
 _RETRY_SECONDS = 300
 _STORE_ERRORS = (
@@ -57,6 +58,15 @@ def _valid(record: dict) -> bool:
     )
 
 
+@dataclass
+class _EntryHistory:
+    """Keep the two independent store locks across coordinator replacement."""
+
+    times: dict[str, datetime] = field(default_factory=dict)
+    revisions_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    time_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
 class RevisionHistory:
     """Keep revision boundaries and source times, never text or event baselines."""
 
@@ -73,22 +83,29 @@ class RevisionHistory:
         )
         self._hass = hass
         self._entry_id = entry_id
-        self._entry_times = hass.data.setdefault(_SOURCE_TIMES, {})
-        self._times: dict[str, datetime] = self._entry_times.setdefault(entry_id, {})
+        self._entries = hass.data.setdefault(_HISTORY, {})
+        self._entry: _EntryHistory = self._entries.setdefault(entry_id, _EntryHistory())
+        self._times = self._entry.times
         self._time_writable = False
         self._saved_times: dict[str, datetime] = {}
         self._time_failures = 0
-        self._time_lock = asyncio.Lock()
+        self._time_lock = self._entry.time_lock
         self._queued_change: bool | None = None
         self._cancel_time: CALLBACK_TYPE | None = None
         self._cancel_final: CALLBACK_TYPE | None = None
         self.records: dict[str, dict] = {}
         self._saved: dict[str, dict] = {}
-        self._lock = asyncio.Lock()
+        self._lock = self._entry.revisions_lock
         self._writable = False
         self._failed = False
 
     async def async_load(self) -> None:
+        # Unload can time out before the previous entry task has finished.
+        # A new Store instance has its own lock, so wait across instances too.
+        async with self._lock, self._time_lock:
+            await self._async_load_stores()
+
+    async def _async_load_stores(self) -> None:
         try:
             times = await self._time_store.async_load()
             if times is not None and not isinstance(times, dict):
@@ -246,7 +263,7 @@ class RevisionHistory:
         """Stop pending writes and attempt each file on permanent removal."""
         self._time_writable = False
         await self.async_close()
-        self._entry_times.pop(self._entry_id, None)
+        self._entries.pop(self._entry_id, None)
         for store, label in (
             (self._time_store, "source times"),
             (self.store, "revision history"),
