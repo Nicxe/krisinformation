@@ -57,6 +57,64 @@ await withCardBrowser(async (page, importBundle) => {
   assert.equal(await preview.locator('ha-card').getAttribute('header'), 'Revised title');
   assert.equal(await preview.locator('.headline').count(), 3);
 
+  // The forms can emit all their displayed defaults even on a one-field edit.
+  const modern = {
+    action: 'perform-action', perform_action: 'light.turn_on',
+    target: { entity_id: 'light.desk' }, data: { brightness: 100 },
+  };
+  const legacy = { action: 'call-service', service: 'light.turn_off', service_data: { entity_id: 'light.desk' } };
+  const editActions = (config) => page.evaluate(async ({ tag, config, hass }) => {
+    const editor = await customElements.get(tag).getConfigElement();
+    editor.setConfig(config);
+    editor.hass = hass;
+    document.body.replaceChildren(editor);
+    await editor.updateComplete;
+    const changes = [];
+    editor.addEventListener('config-changed', (event) => changes.push(structuredClone(event.detail.config)));
+    const change = async (name, value) => {
+      const form = [...editor.shadowRoot.querySelectorAll('ha-form')]
+        .find((candidate) => candidate.schema.some((field) => field.name === name));
+      form.dispatchEvent(new CustomEvent('value-changed', {
+        detail: { value: { ...form.data, [name]: value } },
+      }));
+      await editor.updateComplete;
+    };
+    await change('title', 'Updated');
+    await change('hold_action', { action: 'none' });
+    const toggle = editor.shadowRoot.querySelector('ha-switch[data-confirm-action="tap_action"]');
+    const checked = toggle?.checked;
+    if (toggle) {
+      toggle.checked = false;
+      toggle.dispatchEvent(new Event('change', { bubbles: true }));
+      await editor.updateComplete;
+    }
+    return { original: config, changes, checked, hasToggle: !!toggle };
+  }, { tag, config, hass: sampleHass() });
+
+  for (const double of [undefined, {}, { action: 'none' }, { action: 'more-info' }, legacy]) {
+    const config = { ...saved, tap_action: modern };
+    if (double !== undefined) config.double_tap_action = double;
+    const { original, changes, checked } = await editActions(config);
+    const [renamed, held, optedOut] = changes;
+    assert.deepEqual(original, config);
+    assert.equal(renamed.title, 'Updated');
+    assert.equal(Object.hasOwn(renamed, 'hold_action'), false);
+    assert.deepEqual(held.hold_action, { action: 'none' });
+    for (const result of [renamed, held]) {
+      assert.equal(Object.hasOwn(result, 'double_tap_action'), double !== undefined);
+      assert.deepEqual(result.double_tap_action, double);
+      assert.deepEqual(result.tap_action, modern, 'editing other fields does not choose a confirmation policy');
+    }
+    assert.equal(checked, true, 'newly effective targeted actions default to confirmation');
+    assert.equal(changes.length, 3);
+    assert.deepEqual(optedOut, { ...held, tap_action: { ...modern, confirmation: false } });
+  }
+  const custom = { ...modern, confirmation: { text: 'Proceed?', exemptions: [{ user: 'operator' }] } };
+  const protectedEdit = await editActions({ ...saved, tap_action: custom });
+  assert.equal(protectedEdit.hasToggle, false, 'a boolean switch cannot replace custom confirmation rules');
+  assert.equal(protectedEdit.changes.length, 2);
+  for (const result of protectedEdit.changes) assert.deepEqual(result.tap_action, custom);
+
   // Sections can put a very narrow card on a wide dashboard. Resize the same
   // card without updating hass so the layout must respond to its own width.
   for (const language of ['sv', 'en']) {

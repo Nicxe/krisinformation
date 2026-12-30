@@ -19,9 +19,18 @@ function validateTarget(target) {
   }
 }
 
+export function targetedAction(action) {
+  return action?.action === 'perform-action' &&
+    [action.target, action.data, action.service_data].some((value) =>
+      record(value) && targetKeys.some((key) => key in value));
+}
+
 function confirmAction(action, user, label) {
   const confirm = action.confirmation;
-  if (confirm === undefined || confirm === false) return true;
+  // Targeted perform-action could be inert on older installations. Require
+  // an explicit choice before a saved dashboard can start calling it.
+  if (confirm === undefined) return !targetedAction(action) || window.confirm(label) === true;
+  if (confirm === false) return true;
   if (confirm === true) return window.confirm(label) === true;
   requireValid(record(confirm) && Object.keys(confirm).every((key) =>
     ['text', 'title', 'exemptions'].includes(key)

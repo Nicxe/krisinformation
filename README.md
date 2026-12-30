@@ -171,7 +171,14 @@ Consecutive items have a consistent 8-pixel gap, including items inside the same
 
 ### Card actions and links
 
-Tap a row or use Enter or Space to open the corresponding entity. The visual editor can also configure navigation, a URL, an action or no action. A hold requires a configured hold action. A double tap on one row uses its double-tap action or one tap if unset. Expanding details and following links are separate controls.
+Tap a row or use Enter or Space to open the corresponding entity. The visual editor can also configure navigation, a URL, an action or no action. A hold requires a configured hold action. Expanding details and following links are separate controls.
+
+| Saved `double_tap_action` | Result of a double tap on one row |
+| --- | --- |
+| Omitted | Runs the single tap once |
+| `{}` or `{action: more-info}` | Opens the row's entity once |
+| `{action: none}` | Does nothing |
+| A configured double-tap action | Runs only that action, subject to its own confirmation |
 
 Drag across text to copy it without triggering the row action. In Chromium, double-clicking a word may both select the word and run the double-tap action. Rows wrap to fit the card, including narrow columns on a wide dashboard.
 
@@ -194,6 +201,8 @@ hold_action:
 ```
 
 The card uses a browser confirmation for `true` or a configuration with text, title and optional user exemptions. Unsupported confirmation fields such as custom button labels prevent execution. If an action fails, check your permissions and the saved action. News and alerts appear as plain text with separate HTTPS links. The notification example uses the fixed official site.
+
+A targeted `perform-action` without a confirmation setting asks before running. This includes destinations supplied in the action data. After checking the service and its targets, you can turn off **Ask before running** for that action in the card editor or explicitly set `confirmation: false`. Existing confirmation rules and exemptions take precedence.
 
 ### Card installation and recovery
 

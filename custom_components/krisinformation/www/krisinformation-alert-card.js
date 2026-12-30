@@ -736,9 +736,17 @@ function validateTarget(target) {
 		requireValid(targetKeys.includes(key) && ids.length && ids.every((id) => nonempty(id) && id === id.trim() && (key !== "entity_id" || identifier.test(id) || id === "all")));
 	}
 }
+function targetedAction(action) {
+	return action?.action === "perform-action" && [
+		action.target,
+		action.data,
+		action.service_data
+	].some((value) => record(value) && targetKeys.some((key) => key in value));
+}
 function confirmAction(action, user, label) {
 	const confirm = action.confirmation;
-	if (confirm === void 0 || confirm === false) return true;
+	if (confirm === void 0) return !targetedAction(action) || window.confirm(label) === true;
+	if (confirm === false) return true;
 	if (confirm === true) return window.confirm(label) === true;
 	requireValid(record(confirm) && Object.keys(confirm).every((key) => [
 		"text",
@@ -1796,7 +1804,7 @@ var KrisinformationAlertCard = class extends i {
 		const action = config[kind + "_action"];
 		const empty = action === void 0 || action && typeof action === "object" && !Array.isArray(action) && !Object.keys(action).length;
 		if (empty && kind === "hold") return;
-		if (empty && kind === "double_tap") return this._activate("tap", item);
+		if (action === void 0 && kind === "double_tap") return this._activate("tap", item);
 		this._actionError = null;
 		try {
 			await performAction(this, empty ? { action: "more-info" } : action, item._entity_id, this._t("confirm_action"));
@@ -2177,6 +2185,7 @@ var editorText = {
 	tap_action: ["Tap action", "Åtgärd vid tryck"],
 	double_tap_action: ["Double tap action", "Åtgärd vid dubbeltryck"],
 	hold_action: ["Hold action", "Åtgärd vid långt tryck"],
+	confirm_target: ["Ask before running", "Fråga före körning"],
 	sent: ["Sent / updated", "Skickat / uppdaterat"],
 	text: ["Text", "Text"],
 	divider: ["Details", "Detaljer"],
@@ -2198,6 +2207,14 @@ var KrisinformationAlertCardEditor = class extends i {
 	};
 	static styles = i$3`
     .container { padding: 8px 0 0 0; }
+    .confirm-target {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 44px;
+      overflow-wrap: anywhere;
+    }
     .meta-fields { margin: 16px 0; }
     .meta-fields h3 { margin: 0; font-size: 1rem; }
     [role=alert] { color: var(--error-color, currentColor); overflow-wrap: anywhere; }
@@ -2372,11 +2389,12 @@ var KrisinformationAlertCardEditor = class extends i {
 				selector: { boolean: {} }
 			}
 		];
-		const schemaActions = [
+		const actionNames = [
 			"tap_action",
 			"double_tap_action",
 			"hold_action"
-		].map((name) => ({
+		];
+		const schemaActions = actionNames.map((name) => ({
 			name,
 			selector: { ui_action: { actions: [
 				"none",
@@ -2410,11 +2428,9 @@ var KrisinformationAlertCardEditor = class extends i {
 			show_type: this._config.show_type !== void 0 ? this._config.show_type : true,
 			show_severity: this._config.show_severity !== void 0 ? this._config.show_severity : true,
 			show_sent: this._config.show_sent !== void 0 ? this._config.show_sent : true,
-			show_details: this._config.show_details !== void 0 ? this._config.show_details : true,
-			tap_action: this._config.tap_action || {},
-			double_tap_action: this._config.double_tap_action || {},
-			hold_action: this._config.hold_action || {}
+			show_details: this._config.show_details !== void 0 ? this._config.show_details : true
 		};
+		const actions = Object.fromEntries(actionNames.filter((name) => Object.hasOwn(this._config, name)).map((name) => [name, this._config[name]]));
 		const filledOrder = this._metaOrder();
 		const wrong = wrongFields(this.hass, this._config);
 		return b`
@@ -2455,13 +2471,37 @@ var KrisinformationAlertCardEditor = class extends i {
         </div>
         <ha-form
           .hass=${this.hass}
-          .data=${data}
+          .data=${actions}
           .schema=${schemaActions}
           .computeLabel=${this._computeLabel}
           @value-changed=${this._valueChanged}
         ></ha-form>
+        ${actionNames.map((name) => {
+			const action = actions[name];
+			if (!targetedAction(action) || action.confirmation !== void 0 && typeof action.confirmation !== "boolean") return null;
+			const label = `${this._text("confirm_target")} · ${this._text(name)}`;
+			return b`<div class="confirm-target">
+            <span>${label}</span>
+            <ha-switch data-confirm-action=${name} aria-label=${label}
+              .checked=${action.confirmation !== false}
+              @change=${(event) => this._setConfirmation(name, event.currentTarget.checked)}
+            ></ha-switch>
+          </div>`;
+		})}
       </div>
     `;
+	}
+	_setConfirmation(name, checked) {
+		const action = this._config[name];
+		if (!targetedAction(action) || typeof checked !== "boolean" || action.confirmation !== void 0 && typeof action.confirmation !== "boolean") return;
+		this._config = {
+			...this._config,
+			[name]: {
+				...action,
+				confirmation: checked
+			}
+		};
+		this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: this._config } }));
 	}
 	_valueChanged = (ev) => {
 		if (!this._config || !this.hass) return;

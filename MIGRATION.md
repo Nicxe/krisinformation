@@ -44,6 +44,17 @@ Review automations that treated a disappearing warning as an official all-clear.
 
 ## Saved card settings
 
+Older editors sometimes saved `double_tap_action: {}`. This still opens
+the row's entity. Omitting that key runs the single tap once on a double
+tap. Use `double_tap_action: {action: none}` to disable double taps.
+
+Review saved `perform-action` calls before using the card. A targeted
+action that did nothing in 2.6.0 can now reach a service. With no
+confirmation setting, the card asks each time. Use **Ask before running**
+in the editor to make an explicit choice. Existing confirmations, user
+exemptions and legacy `call-service` actions retain their settings.
+No saved dashboard is rewritten during the upgrade.
+
 A repeated news or notice sensor displays once. Correct fields marked **Wrong sensor** in the editor. Existing sensor names and explicit sorting are preserved. For a legacy service action with an entity in `service_data`, omit any empty `target` field. Review [card actions and links](README.md#card-actions-and-links) before relying on service calls.
 
 ## Migrating from the standalone card
