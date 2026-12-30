@@ -25,7 +25,7 @@ from .const import (
     EVENT_UPDATED_NEWS,
     EVENT_UPDATED_NOTICE,
 )
-from .content_revision import content_revision
+from .content_revision import ContentEdits, content_revision
 from .models import NewsItem, NoticeItem
 from .runtime_data import EntryGuard
 
@@ -86,6 +86,8 @@ class _ContentHistory:
     """Keep delivered revisions and their write order across entry reloads."""
 
     state: dict[str, Any] = field(default_factory=dict)
+    news_edits: ContentEdits[NewsItem] = field(default_factory=ContentEdits)
+    notice_edits: ContentEdits[NoticeItem] = field(default_factory=ContentEdits)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     writer: asyncio.Task[None] | None = None
     save_failed: bool = False
@@ -120,6 +122,8 @@ class ContentEventTracker:
             entry_id, _ContentHistory()
         )
         self._state = self._history.state
+        self.news_edits = self._history.news_edits
+        self.notice_edits = self._history.notice_edits
         self._guard = guard
         self._closed = False
         self._pending: dict[

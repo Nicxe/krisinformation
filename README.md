@@ -24,6 +24,8 @@ Each source accepts complete HTTP 200 responses from its configured HTTPS endpoi
 
 News marked as test content is excluded locally even if the server ignores the request filter. News and notices with the same identifier within one feed count once. The newest update wins, using the publication date for news without an update date. Conflicting latest versions, ambiguous dates or inconsistent test flags invalidate the response for that source.
 
+If a later poll returns changed content with an earlier edit time, the integration keeps the current article for one poll. The same older edit on the next successful poll is accepted as a possible correction. This can delay a correction by one refresh interval. No extra request is made. See [content comparison details](docs/compatibility.md#automation-events-and-payloads).
+
 If a previously public news ID appears only as a test, its removal event uses `filtered_out` and `confirmed: false`. It carries the previous public revision without any exercise text. If the ID is absent from the response, the reason is `not_in_feed`.
 
 For HTTP 429 or 503, each source honors `Retry-After` in seconds or as an HTTP date. A short wait never speeds up polling. Missing or unusable instructions trigger an increasing delay of up to 15 minutes. A valid longer wait takes precedence. Manual refresh and reloading the same entry respect the pause. The pause is held in memory until a successful request, entry removal or a full Home Assistant restart.

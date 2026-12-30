@@ -97,16 +97,18 @@ def _parse_datetime(value: Any) -> datetime | None:
     if not value:
         return None
     try:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
+
+
+def _display_time(value: datetime) -> datetime:
+    """Keep legacy sorting and attributes separate from revision evidence."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
 def _serialize_datetime(value: datetime | None) -> str | None:
-    return value.isoformat() if value else None
+    return _display_time(value).isoformat() if value else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,9 +249,7 @@ class NewsItem:
 
     @property
     def sort_datetime(self) -> datetime:
-        return (
-            self.updated or self.published or datetime.min.replace(tzinfo=timezone.utc)
-        )
+        return _display_time(self.updated or self.published or datetime.min)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -327,7 +327,7 @@ class NoticeItem:
 
     @property
     def sort_datetime(self) -> datetime:
-        return self.changed or datetime.min.replace(tzinfo=timezone.utc)
+        return _display_time(self.changed or datetime.min)
 
     @property
     def is_smhi_weather_warning(self) -> bool:

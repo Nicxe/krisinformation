@@ -186,6 +186,22 @@ feed unavailable for that refresh. Its previous event comparison remains in
 place. Missing, null and empty area lists still count as unlocated. `Country`
 or a description of `Sverige` still counts as national content.
 
+Across successful polls, only explicit, time-zone-aware `Updated` (news)
+and `ChangedDate` (notices) can delay an older edit. `Published` can still
+order duplicates within one response. Conflicting duplicates without
+comparable times invalidate the response. A single undated item, an equal
+edit time or an edit with no time zone can still change content immediately.
+
+The previous article stays visible on the first older edit. The same editorial
+revision on the next successful response is accepted, even if its timestamp
+was adjusted and is still older. This avoids repeated updates when responses
+alternate. Two stale responses in a row can still look like a real correction.
+Absence, test status, geographic changes and the SMHI filter take effect
+immediately. History covers all IDs before the display limit. This check
+survives an entry reload with the same filters, but a full Home Assistant
+restart loses the earlier text and pending comparison. Only the existing
+revision fingerprints and scope are written to the event history.
+
 ## Saved dashboards
 
 Keep the module filename `krisinformation-alert-card.js`, the canonical

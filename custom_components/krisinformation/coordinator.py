@@ -41,6 +41,7 @@ from .const import (
     NEWS_UPDATE_INTERVAL_SECONDS,
     NOTICES_UPDATE_INTERVAL_SECONDS,
 )
+from .content_revision import ContentEdits
 from .helpers import county_code_for_location, content_matches_geography
 from .health import SourceHealth
 from .retry import RetryPolicy, source_retry
@@ -132,14 +133,17 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
             hass, entry.entry_id, "news", NEWS_UPDATE_INTERVAL_SECONDS
         )
         self._event_tracker = event_tracker
+        self._edits = (
+            event_tracker.news_edits if event_tracker else ContentEdits[NewsItem]()
+        )
 
     async def _async_update_data(self) -> tuple[NewsItem, ...]:
         self._entry_guard.ensure_current(self)
+        scope = _content_scope(self._entry, "news")
         if not _entry_option(self._entry, CONF_INCLUDE_NEWS, INCLUDE_NEWS_DEFAULT):
+            self._edits.select((), scope)
             if self._event_tracker:
-                await self._event_tracker.async_process(
-                    "news", (), scope=_content_scope(self._entry, "news")
-                )
+                await self._event_tracker.async_process("news", (), scope=scope)
             self._entry_guard.ensure_current(self)
             return ()
         self.retry.check()
@@ -159,7 +163,7 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
         self._entry_guard.ensure_current(self)
         filtered = (
             item
-            for item in snapshot.items
+            for item in self._edits.select(snapshot.items, scope)
             if content_matches_geography(
                 item.areas,
                 location,
@@ -176,7 +180,7 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
             await self._event_tracker.async_process(
                 "news",
                 filtered_items,
-                scope=_content_scope(self._entry, "news"),
+                scope=scope,
                 unfiltered_ids=snapshot.unfiltered_ids,
             )
         self._entry_guard.ensure_current(self)
@@ -212,16 +216,19 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
             hass, entry.entry_id, "notices", NOTICES_UPDATE_INTERVAL_SECONDS
         )
         self._event_tracker = event_tracker
+        self._edits = (
+            event_tracker.notice_edits if event_tracker else ContentEdits[NoticeItem]()
+        )
 
     async def _async_update_data(self) -> tuple[NoticeItem, ...]:
         self._entry_guard.ensure_current(self)
+        scope = _content_scope(self._entry, "notices")
         if not _entry_option(
             self._entry, CONF_INCLUDE_NOTICES, INCLUDE_NOTICES_DEFAULT
         ):
+            self._edits.select((), scope)
             if self._event_tracker:
-                await self._event_tracker.async_process(
-                    "notices", (), scope=_content_scope(self._entry, "notices")
-                )
+                await self._event_tracker.async_process("notices", (), scope=scope)
             self._entry_guard.ensure_current(self)
             return ()
         self.retry.check()
@@ -245,7 +252,7 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
         self._entry_guard.ensure_current(self)
         filtered = (
             item
-            for item in items
+            for item in self._edits.select(items, scope)
             if content_matches_geography(
                 item.areas,
                 location,
@@ -263,7 +270,7 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
             await self._event_tracker.async_process(
                 "notices",
                 filtered_items,
-                scope=_content_scope(self._entry, "notices"),
+                scope=scope,
                 unfiltered_ids=frozenset(item.identifier for item in items),
             )
         self._entry_guard.ensure_current(self)

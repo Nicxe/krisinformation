@@ -37,6 +37,7 @@ from custom_components.krisinformation.coordinator import (
     KrisinformationNewsCoordinator,
     KrisinformationNoticesCoordinator,
 )
+from custom_components.krisinformation.event_tracker import ContentEventTracker
 from custom_components.krisinformation.helpers import (
     content_matches_geography,
     county_code_for_location,
@@ -298,7 +299,7 @@ async def test_notices_coordinator_option_filters_smhi_weather_warnings(
 
     client = MagicMock()
     client.async_get_notices = AsyncMock(return_value=items)
-    event_tracker = MagicMock()
+    event_tracker = ContentEventTracker(hass, "local_notices")
     event_tracker.async_process = AsyncMock()
     entry = MockConfigEntry(
         domain="krisinformation",
