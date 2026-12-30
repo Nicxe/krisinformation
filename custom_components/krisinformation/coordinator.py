@@ -48,7 +48,7 @@ from .health import SourceHealth
 from .retry import RetryPolicy, source_retry
 from .runtime_data import EntryGuard
 from .models import NewsItem, NoticeItem
-from .event_tracker import ContentDelivery, ContentEventTracker
+from .event_tracker import ContentDelivery, ContentEventTracker, ContentSource
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -121,8 +121,59 @@ _Item = TypeVar("_Item", NewsItem, NoticeItem)
 class _ContentCoordinator(DataUpdateCoordinator[tuple[_Item, ...]]):
     """Keep content events in the same loop turn as their sensor update."""
 
+    _entry: ConfigEntry
+    _edits: ContentEdits[_Item]
+    _event_tracker: ContentEventTracker | None
     _delivery: ContentDelivery | None = None
     _writing: asyncio.Task[None] | None = None
+
+    async def _async_select(
+        self,
+        source: ContentSource,
+        items: tuple[_Item, ...],
+        scope: str,
+        location: str,
+        unfiltered_ids: frozenset[str],
+        *,
+        include_smhi: bool = True,
+    ) -> tuple[_Item, ...]:
+        """Use the same filtered selection for history and the bounded display."""
+        national = _entry_option(
+            self._entry, CONF_INCLUDE_NATIONAL, INCLUDE_NATIONAL_DEFAULT
+        )
+        unlocated = _entry_option(
+            self._entry, CONF_INCLUDE_UNLOCATED, INCLUDE_UNLOCATED_DEFAULT
+        )
+
+        def matches(item: _Item) -> bool:
+            if (
+                isinstance(item, NoticeItem)
+                and not include_smhi
+                and item.is_smhi_weather_warning
+            ):
+                return False
+            return content_matches_geography(
+                item.areas,
+                location,
+                include_national=national,
+                include_unlocated=unlocated,
+            )
+
+        if self._event_tracker:
+            selected, self._delivery = await self._event_tracker.async_process(
+                source,
+                items,
+                scope=scope,
+                unfiltered_ids=unfiltered_ids,
+                edits=self._edits,
+                matches=matches,
+                after_listeners=True,
+            )
+            return selected
+        selected, commit = self._edits.prepare(items, scope)
+        filtered = tuple(item for item in selected if matches(item))
+        commit()
+        return filtered
 
     @callback
     def async_update_listeners(self) -> None:
@@ -172,12 +223,12 @@ class KrisinformationNewsCoordinator(_ContentCoordinator[NewsItem]):
         self._entry_guard.ensure_current(self)
         scope = _content_scope(self._entry, "news")
         if not _entry_option(self._entry, CONF_INCLUDE_NEWS, INCLUDE_NEWS_DEFAULT):
-            _, commit = self._edits.prepare((), scope)
             if self._event_tracker:
                 await self._event_tracker.async_process(
-                    "news", (), scope=scope, commit=commit
+                    "news", (), scope=scope, edits=self._edits
                 )
             else:
+                _, commit = self._edits.prepare((), scope)
                 commit()
             self._entry_guard.ensure_current(self)
             return ()
@@ -196,33 +247,9 @@ class KrisinformationNewsCoordinator(_ContentCoordinator[NewsItem]):
             self._entry_guard.ensure_current(self)
             raise _content_failure(err, self.health, self.retry) from None
         self._entry_guard.ensure_current(self)
-        selected, commit = self._edits.prepare(snapshot.items, scope)
-        filtered = (
-            item
-            for item in selected
-            if content_matches_geography(
-                item.areas,
-                location,
-                include_national=_entry_option(
-                    self._entry, CONF_INCLUDE_NATIONAL, INCLUDE_NATIONAL_DEFAULT
-                ),
-                include_unlocated=_entry_option(
-                    self._entry, CONF_INCLUDE_UNLOCATED, INCLUDE_UNLOCATED_DEFAULT
-                ),
-            )
+        filtered_items = await self._async_select(
+            "news", snapshot.items, scope, location, snapshot.unfiltered_ids
         )
-        filtered_items = tuple(filtered)
-        if self._event_tracker:
-            self._delivery = await self._event_tracker.async_process(
-                "news",
-                filtered_items,
-                after_listeners=True,
-                scope=scope,
-                unfiltered_ids=snapshot.unfiltered_ids,
-                commit=commit,
-            )
-        else:
-            commit()
         self._entry_guard.ensure_current(self)
         self.retry.success()
         self.health.success()
@@ -264,12 +291,12 @@ class KrisinformationNoticesCoordinator(_ContentCoordinator[NoticeItem]):
         if not _entry_option(
             self._entry, CONF_INCLUDE_NOTICES, INCLUDE_NOTICES_DEFAULT
         ):
-            _, commit = self._edits.prepare((), scope)
             if self._event_tracker:
                 await self._event_tracker.async_process(
-                    "notices", (), scope=scope, commit=commit
+                    "notices", (), scope=scope, edits=self._edits
                 )
             else:
+                _, commit = self._edits.prepare((), scope)
                 commit()
             self._entry_guard.ensure_current(self)
             return ()
@@ -292,34 +319,14 @@ class KrisinformationNoticesCoordinator(_ContentCoordinator[NoticeItem]):
             INCLUDE_SMHI_WEATHER_WARNINGS_DEFAULT,
         )
         self._entry_guard.ensure_current(self)
-        selected, commit = self._edits.prepare(items, scope)
-        filtered = (
-            item
-            for item in selected
-            if content_matches_geography(
-                item.areas,
-                location,
-                include_national=_entry_option(
-                    self._entry, CONF_INCLUDE_NATIONAL, INCLUDE_NATIONAL_DEFAULT
-                ),
-                include_unlocated=_entry_option(
-                    self._entry, CONF_INCLUDE_UNLOCATED, INCLUDE_UNLOCATED_DEFAULT
-                ),
-            )
-            and (include_smhi_weather_warnings or not item.is_smhi_weather_warning)
+        filtered_items = await self._async_select(
+            "notices",
+            items,
+            scope,
+            location,
+            frozenset(item.identifier for item in items),
+            include_smhi=include_smhi_weather_warnings,
         )
-        filtered_items = tuple(filtered)
-        if self._event_tracker:
-            self._delivery = await self._event_tracker.async_process(
-                "notices",
-                filtered_items,
-                after_listeners=True,
-                scope=scope,
-                unfiltered_ids=frozenset(item.identifier for item in items),
-                commit=commit,
-            )
-        else:
-            commit()
         self._entry_guard.ensure_current(self)
         self.retry.success()
         self.health.success()
