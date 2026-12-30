@@ -160,7 +160,7 @@ async def test_deferred_compaction(
 async def test_sole_future_update_then_cancel(
     vma_feed: VmaFeed, cap_alert: dict, freezer, start: str, reload_before_cancel: bool
 ) -> None:
-    """Preserve only A's future cutoff, never publish the incomplete response."""
+    """Keep both cutoffs without publishing the incomplete response."""
     feed = vma_feed
     feed.listen("krisinformation_missing_alert", "krisinformation_expired_alert")
     await feed.start(snapshot(cap_alert))
@@ -180,7 +180,10 @@ async def test_sole_future_update_then_cancel(
     await feed.poll(snapshot(update, timestamp="2026-12-01T10:06:02Z"))
     assert not feed.coordinator.last_update_success
     assert history.records == before and history.source_time == previous_time
-    assert [key.split()[0] for key in history.deferred] == ["incident-a"]
+    assert sorted(key.split()[0] for key in history.deferred) == [
+        "incident-a",
+        "incident-b",
+    ]
     assert not feed.events
 
     if reload_before_cancel:
@@ -239,3 +242,54 @@ async def test_shared_future_update_with_one_original(
     await feed.poll(snapshot(update, timestamp=_START))
     _assert_active(feed)
     assert _events(feed) == [("canceled", "incident-a"), ("canceled", "incident-b")]
+
+
+@pytest.mark.parametrize("canceled", ["incident-b", "incident-a incident-b"])
+async def test_cancel_hidden_shared_replacement(
+    vma_feed: VmaFeed, cap_alert: dict, freezer, canceled: str
+) -> None:
+    """A shared future update cannot revive a canceled, temporarily hidden incident."""
+    feed = vma_feed
+    other = {**cap_alert, "identifier": "message-b", "incidents": "incident-b"}
+    other["info"] = [{**cap_alert["info"][0], "language": "en-US"}]
+    await feed.start(snapshot(cap_alert, other))
+    _assert_active(feed, "incident-a", "incident-b")
+    hidden = {
+        **other,
+        "info": [
+            *other["info"],
+            {**cap_alert["info"][0], "effective": "2026-12-01T10:20:00Z"},
+        ],
+    }
+    await feed.poll(snapshot(cap_alert, hidden))
+    _assert_active(feed, "incident-a")
+    update = followup(cap_alert, "Update", "next", "2026-12-01T10:05:30Z")
+    update["incidents"] = "incident-a incident-b"
+    update["references"] += f" {other['sender']},{other['identifier']},{other['sent']}"
+    update["info"][0].update(effective=_START, expires=_END)
+    unrelated = {**update, "identifier": "other", "incidents": "incident-c"}
+    now = "2026-12-01T10:06:00Z"
+    freezer.move_to(now)
+    await feed.poll(snapshot(update, unrelated, timestamp=now))
+    assert not feed.coordinator.last_update_success
+    assert not feed.events
+    assert all(
+        row["id"] != "other" for row in feed.coordinator._history.deferred.values()
+    )
+
+    cancel = followup(update, "Cancel", "closed", "2026-12-01T10:06:30Z")
+    cancel["incidents"] = canceled
+    now = "2026-12-01T10:07:00Z"
+    freezer.move_to(now)
+    await feed.poll(snapshot(cancel, timestamp=now))
+    _assert_active(feed)
+    expected = [("canceled", incident) for incident in canceled.split()]
+    assert _events(feed) == expected
+    freezer.move_to(_START)
+    await feed.poll(snapshot(update, timestamp=_START))
+    if canceled == "incident-b":
+        _assert_active(feed, "incident-a")
+        expected.append(("updated", "incident-a"))
+    else:
+        _assert_active(feed)
+    assert _events(feed) == expected
