@@ -58,6 +58,8 @@ class OlderSnapshots:
     consecutive: int = 0
     longest: int = 0
     different: int = 0
+    rechecks: int = 0
+    confirmed: int = 0
     last_lag_seconds: float | None = None
     last_content_changed: bool | None = None
 
@@ -68,7 +70,9 @@ class VmaHealth(SourceHealth):
 
     older_snapshots: OlderSnapshots = field(default_factory=OlderSnapshots)
 
-    def older(self, lag_seconds: float, changed: bool | None) -> None:
+    def older(
+        self, lag_seconds: float, changed: bool | None, *, pending: bool = False
+    ) -> None:
         stats = self.older_snapshots
         stats.total += 1
         stats.consecutive += 1
@@ -76,7 +80,8 @@ class VmaHealth(SourceHealth):
         stats.different += int(changed is True)
         stats.last_lag_seconds = lag_seconds
         stats.last_content_changed = changed
-        self.failure("older_snapshot")
+        if not pending:
+            self.failure("older_snapshot")
 
     def success(self) -> None:
         self.older_snapshots.consecutive = 0

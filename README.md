@@ -89,7 +89,9 @@ Both VMA entities count an updated warning while it remains active. Cancellation
 
 The order of `alerts` is not a priority or recency guarantee. Avoid using `alerts[0]` as the newest or most severe warning. Loop over all active incidents or select the intended `incident_id`. One CAP message can describe more than one incident.
 
-A malformed VMA response or a source timestamp older than the last successful one makes both VMA entities unavailable. The integration keeps the previous snapshot for comparison. An unchanged source timestamp and a valid empty list are both allowed. Check for `unavailable` before using a zero count in an automation.
+If the VMA feed is malformed or the integration cannot confirm a current response, both VMA entities become unavailable. An unchanged source timestamp and a valid empty list are both allowed. Check for `unavailable` before using a zero count in an automation.
+
+If SR's timestamp goes back by up to three seconds after a successful regular check, the integration can ask SR once more after three seconds. This requires identical data and unchanged warnings. The extra request is limited to once every five minutes per entry and VMA environment. Only a valid response at or after the last accepted SR time can confirm the check. The older response never clears or triggers an alert.
 
 The last accepted SR time follows the same entry, area and environment across reloads and normal restarts. If VMA is the only enabled source and the first response is older, Home Assistant retries setup. If another source works, it stays available while VMA recovers. [Storage and restart behavior](docs/compatibility.md) explains the limits after a power loss.
 
@@ -103,8 +105,9 @@ News and notice items include text, dates, areas and links. Notices also include
 
 Download diagnostics from the integration entry under **Settings → Devices & services**. Under `data.sources`, check `enabled`, `environment` and `last_success` before using `count`. A failed request retains the last known count. An unknown count is null. Each source reports attempt, success and failure times in UTC since the entry loaded. These times stay out of entity attributes so unchanged polls do not generate state changes.
 
-- `older_snapshot` means SR supplied a timestamp older than the accepted response. Even an identical older response makes VMA unavailable. Recovery is automatic on the next valid current response. A repeated timestamp is valid.
+- `older_snapshot` means SR supplied a timestamp older than the accepted response. Recovery is automatic on the next valid current response. A repeated timestamp is valid. If SR's clock runs ahead, a correction still at or ahead of Home Assistant's time is allowed only when both the data and the resulting warnings are unchanged since the last successful check. This never lowers the saved time.
 - VMA diagnostics under `older_snapshots` show the total, current and longest runs of older responses since the entry loaded. `different` counts those whose known CAP fields differed from the last accepted feed, across all languages. `last_lag_seconds` and `last_content_changed` describe the most recent rejected older response, even after recovery. If only a stored time was available for that comparison, `last_content_changed` is null and `different` does not increase.
+- `rechecks` counts extra requests and `confirmed` counts those that returned a valid current response. If both responses are older, they count as two older responses and one failed check. The dashboard keeps showing the time of the last successful check until a response is accepted.
 - `rate_limited` or `unavailable` can include a `retry_at` deadline. This is the earliest permitted request. The actual poll may run later.
 - The VMA version fields and warning flag describe the last HTTP response. No warning text is copied. A false `storage_healthy` means content history may be incomplete on restart.
 

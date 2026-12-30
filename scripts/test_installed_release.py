@@ -143,9 +143,10 @@ async def test_installed_release(
     # fresh manager like Core, so repairs wait for linked entries to load.
     hass.config_entries = ConfigEntries(hass, {})
     assert await bootstrap.async_load_base_functionality(hass)
-    production_time = (
-        "2026-12-01T10:04:59Z" if PHASE == "restart" else "2026-12-01T10:05:00Z"
-    )
+    production_time = {
+        "upgrade": "2026-12-01T10:05:02Z",
+        "restart": "2026-12-01T10:05:01Z",
+    }.get(PHASE, "2026-12-01T10:05:00Z")
 
     async def production_feed(method, url, data):
         return AiohttpClientMockResponse(
@@ -253,8 +254,8 @@ async def test_installed_release(
         saved = _identities(hass, entries)
 
     if PHASE == "restart":
-        # The upgraded process accepted 10:05. An older empty SR response on
-        # the very first poll cannot establish an all-clear after a restart.
+        # Both times are slightly ahead of HA. The stored SR time must still
+        # reject a first empty response one second older after a real restart.
         entry = next(e for e in entries if e.options["api_environment"] == "production")
         coordinator = entry.runtime_data.vma_coordinator
         assert not coordinator.last_update_success

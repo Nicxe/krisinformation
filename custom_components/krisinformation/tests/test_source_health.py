@@ -49,6 +49,8 @@ _ALLOWED = {
     "api_warning",
 }
 _NO_OLDER = {
+    "rechecks": 0,
+    "confirmed": 0,
     "total": 0,
     "consecutive": 0,
     "longest": 0,
@@ -270,6 +272,7 @@ async def test_stale_vma_is_distinct_from_unknown_content_count(
     assert vma["error"] == "older_snapshot"
     assert vma["retry_at"] is None
     assert vma["older_snapshots"] == {
+        **_NO_OLDER,
         "total": 1,
         "consecutive": 1,
         "longest": 1,
@@ -413,6 +416,7 @@ async def test_older_vma_observations_are_private_and_entry_local(
         report = await async_get_config_entry_diagnostics(feed.hass, feed.entry)
         health = report["sources"]["vma"]
         assert health["older_snapshots"] == {
+            **_NO_OLDER,
             "total": total,
             "consecutive": consecutive,
             "longest": longest,
@@ -463,6 +467,7 @@ async def test_other_failures_interrupt_older_vma_streak(
     health = report["sources"]["vma"]
     assert health["error"] == error
     assert health["older_snapshots"] == {
+        **_NO_OLDER,
         "total": 1,
         "consecutive": 0,
         "longest": 1,
