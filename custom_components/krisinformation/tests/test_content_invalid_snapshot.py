@@ -33,7 +33,16 @@ _DISTANT = {"Type": "County", "Description": "Västra Götalands län"}
 @pytest.mark.parametrize("source", ["news", "notices"])
 @pytest.mark.parametrize(
     "problem",
-    ["area_object", "blank_area", "typed_id", "id_as_object", "mixed_list"],
+    [
+        "area_object",
+        "blank_area",
+        "typed_id",
+        "id_as_object",
+        "mixed_list",
+        "impossible_date",
+        "date_as_list",
+        "date_as_number",
+    ],
 )
 async def test_invalid_content_cannot_change_local_membership(
     hass: HomeAssistant,
@@ -111,6 +120,15 @@ async def test_invalid_content_cannot_change_local_membership(
     elif problem == "mixed_list":
         # No partial commit, even if a valid new local item precedes the bad one.
         rows = [candidate, {**original, "Area": [_LOCAL, None]}]
+    elif problem in {"impossible_date", "date_as_list", "date_as_number"}:
+        field = "Updated" if source == "news" else "ChangedDate"
+        damaged[field] = {
+            "impossible_date": "2026-02-31T10:03:00Z",
+            "date_as_list": [2026, 12, 1],
+            "date_as_number": 20261201,
+        }[problem]
+        damaged["Headline"] = "Discard this revision"
+        rows = [damaged]
     else:
         if problem == "blank_area":
             damaged["Area"] = [{"Type": "County"}]
