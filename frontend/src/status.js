@@ -154,6 +154,7 @@ export class HealthReader {
       // Disconnected and ready can both fire before Lit renders again.
       token.offline = true;
       this.#remember(card.config, card.hass);
+      card._gestures.clear();
       cancel();
       card._health = {};
     };
