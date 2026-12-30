@@ -250,6 +250,12 @@ assert.deepEqual(switchLabels(editor.render()), [
 editor._valueChanged({ detail: { value: { filter_areas: ' Göteborg, , Stockholm ' } } });
 assert.deepEqual(editor._config.filter_areas, ['Göteborg', 'Stockholm']);
 assert.deepEqual(feed(), ['vma']);
+editor._valueChanged({ detail: { value: { filter_areas: ['Göteborg, South'] } } });
+assert.deepEqual(editor._config.filter_areas, ['Göteborg, South']);
+assert.deepEqual(feed(), []);
+editor._valueChanged({ detail: { value: { filter_areas: undefined } } });
+assert.deepEqual(editor._config.filter_areas, []);
+assert.deepEqual(feed(), ['news', 'notices', 'vma']);
 editor._valueChanged({ detail: { value: { filter_areas: '', filter_severities: ['Unknown'] } } });
 assert.deepEqual(feed(), ['news', 'notices']);
 editor._valueChanged({ detail: { value: { filter_severities: [], filter_sources: ['news'] } } });
