@@ -999,15 +999,16 @@ function sourceStatus(state, source) {
 	if (!state) return "missing";
 	if (state.state === "unknown" || state.state === "unavailable") return state.state;
 	const items = state.attributes?.[source === "vma" ? "alerts" : "items"];
-	if (!Array.isArray(items) || items.some((item) => !item || typeof item !== "object" || Array.isArray(item))) return "invalid";
+	if (!Array.isArray(items)) return "invalid";
 	if (!items.length && (state.state === "on" || Number(state.state) > 0)) return "invalid";
 	return items.length ? "available" : "empty";
 }
 var HealthReader = class {
-	#timer;
 	#key;
+	#stop;
 	reset() {
-		clearTimeout(this.#timer);
+		this.#stop?.();
+		this.#stop = null;
 		this.#key = null;
 	}
 	update(card) {
@@ -1019,34 +1020,81 @@ var HealthReader = class {
 			card.hass.entities[id].device_id,
 			sensorEnvironment(card.hass.states[id])
 		])]);
-		if (this.#key?.value === key) return;
+		const connection = card.hass?.connection;
+		if (this.#key?.value === key && this.#key.connection === connection) return;
 		this.reset();
 		card._health = {};
-		const token = { value: key };
+		const token = {
+			value: key,
+			connection
+		};
 		this.#key = token;
 		if (!ids.length) return;
+		let timer;
+		let request;
+		const cancel = () => {
+			request = null;
+			clearTimeout(timer);
+			document.removeEventListener("visibilitychange", refresh);
+		};
 		const refresh = async () => {
 			if (!card.isConnected || this.#key !== token) return;
-			if (!document.hidden) try {
+			cancel();
+			if (document.hidden) {
+				document.addEventListener("visibilitychange", refresh);
+				timer = setTimeout(refresh, 6e4);
+				return;
+			}
+			const current = {};
+			request = current;
+			timer = setTimeout(() => {
+				request = null;
+				card._health = {};
+				timer = setTimeout(refresh, 6e4);
+			}, 1e4);
+			try {
 				const result = await card.hass.callWS({
 					type: "krisinformation/card_health",
 					entity_ids: ids
 				});
-				if (this.#key !== token) return;
+				if (request !== current) return;
 				card._health = Object.fromEntries(ids.flatMap((id) => {
 					const observation = result?.[id];
-					const current = sensorEnvironment(card.hass.states?.[id]);
-					if (!observation || current && observation.environment !== current) return [];
+					const environment = sensorEnvironment(card.hass.states?.[id]);
+					if (!observation || environment && observation.environment !== environment) return [];
 					return [[id, observation]];
 				}));
 			} catch (error) {
-				if (this.#key !== token) return;
+				if (request !== current) return;
 				card._health = {};
 				if (error?.code === "unknown_command") return;
+			} finally {
+				if (request === current) cancel();
 			}
-			this.#timer = setTimeout(refresh, 6e4);
+			timer = setTimeout(refresh, 6e4);
 		};
-		refresh();
+		const disconnected = () => {
+			if (this.#key !== token) return;
+			cancel();
+			card._health = {};
+		};
+		const ready = () => {
+			disconnected();
+			refresh();
+		};
+		const listen = connection?.addEventListener && connection?.removeEventListener;
+		if (listen) {
+			connection.addEventListener("disconnected", disconnected);
+			connection.addEventListener("ready", ready);
+		}
+		this.#stop = () => {
+			cancel();
+			if (listen) {
+				connection.removeEventListener("disconnected", disconnected);
+				connection.removeEventListener("ready", ready);
+			}
+		};
+		if (!listen || connection.connected !== false) refresh();
 	}
 };
 // src/config.js
@@ -1466,33 +1514,22 @@ var KrisinformationAlertCard = class extends i {
 			min_rows: 1
 		};
 	}
-	_status(source) {
-		if (wrongSensor(this.hass, this.config, source)) return "wrong_sensor";
-		return sourceStatus(this.hass?.states?.[sourceId(this.config, source)], source);
-	}
-	_alerts() {
+	_alerts(statuses = {}) {
 		if (!this.hass || !this.config) return [];
-		const combined = [];
-		if (this._status("vma") === "available") {
-			const stateObj = this.hass.states?.[this.config.entity];
-			const raw = stateObj ? stateObj.attributes?.alerts || [] : [];
-			combined.push(...normalizeCapAlerts(raw, this.hass.language || this.hass.locale?.language).map((item) => ({
+		return this._configuredSources().flatMap((source) => {
+			const id = sourceId(this.config, source);
+			const state = this.hass.states?.[id];
+			statuses[source] = wrongSensor(this.hass, this.config, source) ? "wrong_sensor" : sourceStatus(state, source);
+			if (statuses[source] !== "available") return [];
+			const raw = source === "vma" ? state.attributes.alerts : state.attributes.items;
+			const rows = source === "vma" ? normalizeCapAlerts(raw, this.hass.language || this.hass.locale?.language).map((item) => ({
 				...item,
-				source_type: "vma",
-				_entity_id: this.config.entity
-			})));
-		}
-		if (this._status("news") === "available") {
-			const stateObj = this.hass.states?.[this.config.news_entity];
-			const raw = stateObj ? stateObj.attributes?.items || [] : [];
-			combined.push(...normalizeContentItems(raw, "news", this.config.news_entity, (key) => this._t(key)));
-		}
-		if (this._status("notices") === "available") {
-			const stateObj = this.hass.states?.[this.config.notices_entity];
-			const raw = stateObj ? stateObj.attributes?.items || [] : [];
-			combined.push(...normalizeContentItems(raw, "notices", this.config.notices_entity, (key) => this._t(key)));
-		}
-		return combined;
+				source_type: source,
+				_entity_id: id
+			})) : normalizeContentItems(raw, source, id, (key) => this._t(key));
+			if (rows.length < raw.length) statuses[source] = rows.length ? "partial" : "invalid";
+			return rows;
+		});
 	}
 	_configuredSources() {
 		const sources = [];
@@ -1512,7 +1549,8 @@ var KrisinformationAlertCard = class extends i {
 		return this._feed().visible;
 	}
 	_feed() {
-		const alerts = this._alerts();
+		const statuses = {};
+		const alerts = this._alerts(statuses);
 		const cfg = this.config || {};
 		const sources = this._includedSources();
 		const active = this._showSourceFilter() && sources.includes(this._activeSource) ? this._activeSource : "all";
@@ -1546,6 +1584,7 @@ var KrisinformationAlertCard = class extends i {
 			sources,
 			active,
 			matches,
+			statuses,
 			total: sorted.length,
 			filteredOut: !sorted.length && alerts.some(inView),
 			visible: max >= 1 ? sorted.slice(0, max) : sorted
@@ -1586,7 +1625,7 @@ var KrisinformationAlertCard = class extends i {
       <ha-card header=${this._showHeader() ? this.config.title || stateObj?.attributes?.friendly_name || "Krisinformation" : void 0}>
         ${this._actionError ? b`<div class="action-error" role="alert">${this._actionError}</div>` : null}
         <div class="source-statuses" role="status">
-          ${this._configuredSources().map((source) => this._sourceStatus(source))}
+          ${this._configuredSources().map((source) => this._sourceStatus(source, feed.statuses[source]))}
         </div>
         ${this._sourceFilterTemplate(feed)}
         ${alerts.length < feed.total ? b`<div class="item-limit" role="status">${t("showing")} ${alerts.length} ${t("of")} ${feed.total}</div>` : null}
@@ -1604,8 +1643,7 @@ var KrisinformationAlertCard = class extends i {
 		const value = env || row || observed;
 		return ["test", "production"].includes(value) ? value : "unknown_environment";
 	}
-	_sourceStatus(source) {
-		const status = this._status(source);
+	_sourceStatus(source, status) {
 		const t = (key) => this._t(key);
 		const success = status === "wrong_sensor" ? null : this._health?.[sourceId(this.config, source)]?.last_success_at;
 		const env = source === "vma" && status !== "wrong_sensor" ? this._environment(source) : null;
@@ -1618,9 +1656,13 @@ var KrisinformationAlertCard = class extends i {
       </div>
     `;
 	}
-	_sourceFilterTemplate({ sources, active, matches }) {
+	_sourceFilterTemplate({ sources, active, matches, statuses }) {
 		if (!this._showSourceFilter()) return b``;
-		const readable = (source) => ["available", "empty"].includes(this._status(source));
+		const readable = (source) => [
+			"available",
+			"partial",
+			"empty"
+		].includes(statuses[source]);
 		const buttons = ["all", ...sources];
 		return b`
       <nav class="source-filter" aria-label="${this._t("filter_by_source")}">
@@ -1974,7 +2016,7 @@ var KrisinformationAlertCard = class extends i {
 		if (!changed.has("hass") || changed.size > 1) return true;
 		const previous = changed.get("hass");
 		if (!previous || !this.hass) return true;
-		if (this._dateProfileKey(previous) !== this._dateProfileKey() || previous.user?.id !== this.hass.user?.id || Boolean(previous.callWS) !== Boolean(this.hass.callWS)) return true;
+		if (this._dateProfileKey(previous) !== this._dateProfileKey() || previous.user?.id !== this.hass.user?.id || previous.connection !== this.hass.connection || Boolean(previous.callWS) !== Boolean(this.hass.callWS)) return true;
 		return this._configuredSources().some((source) => {
 			const id = sourceId(this.config, source);
 			return previous.states?.[id] !== this.hass.states?.[id] || previous.entities?.[id] !== this.hass.entities?.[id];
@@ -1996,6 +2038,7 @@ var KrisinformationAlertCard = class extends i {
 				missing: "Sensor missing. Check card settings.",
 				unavailable: "Cannot check this feed",
 				invalid: "Invalid sensor data",
+				partial: "Some items could not be displayed",
 				filtered: "No matches. Clear filters in card settings to see all items.",
 				showing: "Showing",
 				of: "of",
@@ -2038,6 +2081,7 @@ var KrisinformationAlertCard = class extends i {
 				missing: "Sensorn saknas. Kontrollera kortets inställningar.",
 				unavailable: "Källan kan inte kontrolleras",
 				invalid: "Ogiltiga sensordata",
+				partial: "Vissa poster kunde inte visas",
 				filtered: "Inga träffar. Rensa filtren i kortets inställningar för att visa alla poster.",
 				showing: "Visar",
 				of: "av",

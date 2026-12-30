@@ -45,19 +45,19 @@ export function sourceStatus(state, source) {
   if (!state) return 'missing';
   if (state.state === 'unknown' || state.state === 'unavailable') return state.state;
   const items = state.attributes?.[source === 'vma' ? 'alerts' : 'items'];
-  if (!Array.isArray(items) || items.some((item) =>
-    !item || typeof item !== 'object' || Array.isArray(item))) return 'invalid';
+  if (!Array.isArray(items)) return 'invalid';
   if (!items.length && (state.state === 'on' || Number(state.state) > 0)) return 'invalid';
   return items.length ? 'available' : 'empty';
 }
 
 // Local, read-only snapshots. Never send a location or poll a provider from a card.
 export class HealthReader {
-  #timer;
   #key;
+  #stop;
 
   reset() {
-    clearTimeout(this.#timer);
+    this.#stop?.();
+    this.#stop = null;
     this.#key = null;
   }
 
@@ -71,32 +71,76 @@ export class HealthReader {
       id, card.hass.entities[id].config_entry_id, card.hass.entities[id].device_id,
       sensorEnvironment(card.hass.states[id]),
     ])]);
-    if (this.#key?.value === key) return;
+    const connection = card.hass?.connection;
+    if (this.#key?.value === key && this.#key.connection === connection) return;
     this.reset();
     card._health = {};
-    const token = { value: key };
+    const token = { value: key, connection };
     this.#key = token;
     if (!ids.length) return;
+    let timer;
+    let request;
+    const cancel = () => {
+      request = null;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
     const refresh = async () => {
       if (!card.isConnected || this.#key !== token) return;
-      if (!document.hidden) {
-        try {
-          const result = await card.hass.callWS({ type: 'krisinformation/card_health', entity_ids: ids });
-          if (this.#key !== token) return;
-          card._health = Object.fromEntries(ids.flatMap((id) => {
-            const observation = result?.[id];
-            const current = sensorEnvironment(card.hass.states?.[id]);
-            if (!observation || (current && observation.environment !== current)) return [];
-            return [[id, observation]];
-          }));
-        } catch (error) {
-          if (this.#key !== token) return;
-          card._health = {};
-          if (error?.code === 'unknown_command') return;
-        }
+      cancel();
+      if (document.hidden) {
+        document.addEventListener('visibilitychange', refresh);
+        timer = setTimeout(refresh, 60000);
+        return;
       }
-      this.#timer = setTimeout(refresh, 60000);
+      // callWS has no cancellation handle. Retire this particular reply even
+      // if the next check uses the same IDs and connection.
+      const current = {};
+      request = current;
+      timer = setTimeout(() => {
+        request = null;
+        card._health = {};
+        timer = setTimeout(refresh, 60000);
+      }, 10000);
+      try {
+        const result = await card.hass.callWS({ type: 'krisinformation/card_health', entity_ids: ids });
+        if (request !== current) return;
+        card._health = Object.fromEntries(ids.flatMap((id) => {
+          const observation = result?.[id];
+          const environment = sensorEnvironment(card.hass.states?.[id]);
+          if (!observation || (environment && observation.environment !== environment)) return [];
+          return [[id, observation]];
+        }));
+      } catch (error) {
+        if (request !== current) return;
+        card._health = {};
+        if (error?.code === 'unknown_command') return;
+      } finally {
+        if (request === current) cancel();
+      }
+      timer = setTimeout(refresh, 60000);
     };
-    void refresh();
+    const disconnected = () => {
+      if (this.#key !== token) return;
+      cancel();
+      card._health = {};
+    };
+    const ready = () => {
+      disconnected();
+      void refresh();
+    };
+    const listen = connection?.addEventListener && connection?.removeEventListener;
+    if (listen) {
+      connection.addEventListener('disconnected', disconnected);
+      connection.addEventListener('ready', ready);
+    }
+    this.#stop = () => {
+      cancel();
+      if (listen) {
+        connection.removeEventListener('disconnected', disconnected);
+        connection.removeEventListener('ready', ready);
+      }
+    };
+    if (!listen || connection.connected !== false) void refresh();
   }
 }
