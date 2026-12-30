@@ -26,7 +26,11 @@ from custom_components.krisinformation.const import (
     KRISINFORMATION_NOTICES_URL,
     PRODUCTION_BASE_URL,
 )
-from custom_components.krisinformation.helpers import news_unique_id, notices_unique_id
+from custom_components.krisinformation.helpers import (
+    content_matches_geography,
+    news_unique_id,
+    notices_unique_id,
+)
 from custom_components.krisinformation.models import NewsItem, NoticeLayout
 
 from pytest_homeassistant.common import MockConfigEntry
@@ -499,3 +503,100 @@ def test_camelcase_falsey_values_do_not_fall_back_to_legacy_fields() -> None:
         {"rightAlignedIcon": False, "RightAlignedIcon": True}
     )
     assert layout.right_aligned_icon is False
+
+
+@pytest.mark.parametrize("source,key", [("news", "Identifier"), ("notices", "Id")])
+@pytest.mark.parametrize("camelcase", [False, True])
+@pytest.mark.parametrize(
+    "field,bad",
+    [
+        ("primary", True),
+        ("primary", ["abc"]),
+        ("primary", {"value": "abc"}),
+        ("primary", 12.5),
+        ("primary", "   "),
+        ("ContentId", False),
+        ("ContentId", [1]),
+        ("ContentId", 1.5),
+        ("ContentId", "1.5"),
+        ("Area", {}),
+        ("Area", "Stockholm"),
+        ("Area", [{}]),
+        ("Area", [None]),
+        ("Area", [{"Type": "County", "Description": " "}]),
+        ("Area", [{"Type": "County", "Description": None}]),
+        ("Area", [{"Type": "County", "Description": ["Sverige"]}]),
+        ("Area", [{"Type": True, "Description": "Sverige"}]),
+    ],
+)
+async def test_invalid_identity_or_area_rejects_complete_response(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    source: str,
+    key: str,
+    camelcase: bool,
+    field: str,
+    bad: Any,
+) -> None:
+    """Invalid primary fields must never silently use the backup identity."""
+    damaged = {key: "second", "ContentId": 2}
+    damaged[key if field == "primary" else field] = bad
+    payload = [{key: "first"}, damaged]
+    aioclient_mock.get(
+        _SOURCE_URLS[source], json=_camelcase(payload) if camelcase else payload
+    )
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+    with pytest.raises(KrisinformationApiResponseError):
+        await getattr(client, f"async_get_{source}")(language="sv-SE")
+
+
+@pytest.mark.parametrize("source,key", [("news", "Identifier"), ("notices", "Id")])
+@pytest.mark.parametrize("camelcase", [False, True])
+async def test_valid_id_and_geography_variants(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    source: str,
+    key: str,
+    camelcase: bool,
+) -> None:
+    """Keep earlier and current payload forms without coercing malformed rows."""
+    payload = [
+        {key: None, "ContentId": 0, "Area": None},
+        {key: "original", "Area": []},
+        {key: "unlocated"},
+        {key: "country", "Area": [{"Type": "Country", "Description": None}]},
+        {key: "national", "Area": [{"Description": "Sverige"}]},
+        {key: "numeric", "Area": [{"Type": 0, "Description": "Sverige"}]},
+        {key: "local", "Area": [{"Type": "County", "Description": "Stockholms län"}]},
+        {"ContentId": "71"},
+        {key: 72},
+    ]
+    aioclient_mock.get(
+        _SOURCE_URLS[source], json=_camelcase(payload) if camelcase else payload
+    )
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+    items = await getattr(client, f"async_get_{source}")(language="sv-SE")
+    by_id = {item.identifier: item for item in items}
+    assert set(by_id) == {
+        "0",
+        "original",
+        "unlocated",
+        "country",
+        "national",
+        "numeric",
+        "local",
+        "71",
+        "72",
+    }
+    for identifier in ("country", "national", "numeric"):
+        areas = by_id[identifier].areas
+        assert content_matches_geography(
+            areas, "Stockholm", include_national=True, include_unlocated=False
+        )
+        assert not content_matches_geography(
+            areas, "Stockholm", include_national=False, include_unlocated=True
+        )
+    for identifier in ("0", "unlocated", "original"):
+        assert not by_id[identifier].areas
+    assert by_id["numeric"].areas[0].type == "0"
+    assert by_id["local"].areas[0].description == "Stockholms län"
