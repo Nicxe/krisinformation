@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import hashlib
+import json
 import logging
 import math
 
@@ -31,6 +32,11 @@ _STORE_ERRORS = (
     KeyError,
     NotImplementedError,
 )
+
+
+def fallback_key(preferred: str, language: str) -> str:
+    """Match a language pair without storing provider text or user settings."""
+    return hashlib.sha256(json.dumps([preferred, language]).encode()).hexdigest()
 
 
 def _valid(record: dict) -> bool:
@@ -175,6 +181,24 @@ class RevisionHistory:
             self._entry.revision_error = True
         self.records = dict(self._entry.revisions.get(self._scope, {}))
         self.deferred = dict(self._entry.revisions.get(self._deferred_scope, {}))
+
+    def remember_fallbacks(
+        self, preferred: str, fallbacks: dict[str, dict], selected: set[tuple[str, str]]
+    ) -> None:
+        """Bind continuity to the active revision, clearing it even on a short gap."""
+        for incident, row in self.records.items():
+            if message := fallbacks.get(incident):
+                self.records[incident] = {
+                    **row,
+                    "fallback": fallback_key(preferred, message["info"]["language"]),
+                    "preferred_seen": (incident, row["id"]) in selected,
+                }
+            elif "fallback" in row:
+                # Never mutate a row that a concurrent Store write still owns.
+                clean = row.copy()
+                clean.pop("fallback")
+                clean.pop("preferred_seen", None)
+                self.records[incident] = clean
 
     async def async_save(self) -> None:
         """Retain the latest accepted boundaries even when disk is unavailable."""

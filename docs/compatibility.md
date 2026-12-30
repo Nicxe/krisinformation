@@ -79,7 +79,8 @@ valid times and uses memory for new values, preserving the file.
 Permanent entry removal clears the in-memory clocks and attempts to delete
 the source times, revision history and content history separately. If a
 file cannot be deleted, it may remain on disk. The integration logs a
-warning and still tries the other files. No CAP text or event baseline is restored.
+warning and still tries the other files. No CAP text is stored. The first
+accepted response supplies the event baseline.
 Revision boundaries are scoped by entry, environment and area. A reload
 can discard a response still being fetched. Once accepted, its source time
 and revision write survive cancellation of the scheduled refresh. A replacement
@@ -165,6 +166,13 @@ can temporarily hide it on the sensor without repeating the announcement or
 reporting a disappearance. A translation can trigger its own event once it
 becomes valid. A genuine gap resets this comparison. An alternate language
 that was never selected does not extend the delivered alert's lifetime.
+When a fallback has been selected, the revision checkpoint includes a
+fingerprint of the language pair and whether the preferred translation was
+already seen. After reload, continuity requires the same incident, message,
+send time and a still valid, public fallback in the first accepted response.
+This also applies when the preferred language temporarily hides it. Older
+checkpoints without this optional marker do not imply prior delivery.
+A real gap clears the marker. It cannot restore an alert or its text.
 A transition through unavailable must not trigger a
 direct on-to-off automation.
 
