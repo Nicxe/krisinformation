@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
-from math import ceil
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -15,6 +14,15 @@ from .const import DOMAIN
 
 _RETRIES = f"{DOMAIN}_source_retries"
 _MAX_FALLBACK = 900
+_MAX_WAKE_SECONDS = 86400
+_LAST_UTC = datetime.max.replace(tzinfo=UTC)
+_SECOND = timedelta(seconds=1)
+
+
+def _seconds_until(deadline: datetime, now: datetime) -> int:
+    """Round up without losing microseconds over multi-century waits."""
+    whole, fraction = divmod(deadline - now, _SECOND)
+    return max(0, whole + bool(fraction))
 
 
 def retry_seconds(value: str | None, now: datetime) -> int | None:
@@ -24,17 +32,13 @@ def retry_seconds(value: str | None, now: datetime) -> int | None:
     try:
         if value.isascii() and value.isdecimal():
             delay = int(value)
-            # Ignore values outside the range of a representable deadline.
-            if (
-                delay
-                > (datetime.max.replace(tzinfo=now.tzinfo) - now).total_seconds() - 1
-            ):
+        else:
+            when = parsedate_to_datetime(value)
+            if when.tzinfo is None:
                 return None
-            return delay
-        when = parsedate_to_datetime(value)
-        if when.tzinfo is None:
-            return None
-        return max(0, ceil((when - now).total_seconds()))
+            delay = _seconds_until(when.astimezone(UTC), now)
+        # Check the final whole-second addition for both forms of Retry-After.
+        return delay if delay <= (_LAST_UTC - now) // _SECOND else None
     except (ValueError, TypeError, OverflowError):
         return None
 
@@ -52,7 +56,8 @@ class RetryPolicy:
     def _error(self, delay: int) -> UpdateFailed:
         message = f"HTTP {self.status}, retrying in {delay} seconds"
         try:
-            return UpdateFailed(message, retry_after=delay)
+            # Only bound Core's timer. The source remains paused until deadline.
+            return UpdateFailed(message, retry_after=min(delay, _MAX_WAKE_SECONDS))
         except TypeError:
             # Earlier Core versions still respect the request guard below.
             return UpdateFailed(message)
@@ -60,7 +65,7 @@ class RetryPolicy:
     def check(self) -> None:
         """Protect manual refreshes, early timers and setup retries."""
         if self.deadline is not None:
-            remaining = ceil((self.deadline - dt_util.utcnow()).total_seconds())
+            remaining = _seconds_until(self.deadline, dt_util.utcnow())
             if remaining > 0:
                 raise self._error(remaining)
 
@@ -72,7 +77,8 @@ class RetryPolicy:
             delay = self._fallback
         delay = max(delay, self.interval)
         self.status = status
-        self.deadline = now + timedelta(seconds=delay)
+        # The local interval or fallback may itself exceed the clock's range.
+        self.deadline = now + min(timedelta(seconds=delay), _LAST_UTC - now)
         return self._error(delay)
 
     def success(self) -> None:

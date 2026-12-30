@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -77,6 +77,7 @@ async def async_get_config_entry_diagnostics(
             "last_failure_at": _iso(health.last_failure_at),
             "error": error if error in _ERRORS else None,
             "retry_at": _iso(deadline) if paused else None,
+            "retry_over_24h": paused and deadline - now > timedelta(days=1),
             "rate_limited": paused and retry.status == 429,
             "api_version": health.api_version,
             "latest_api_version": health.latest_api_version,

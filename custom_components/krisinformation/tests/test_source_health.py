@@ -43,6 +43,7 @@ _ALLOWED = {
     "last_failure_at",
     "error",
     "retry_at",
+    "retry_over_24h",
     "rate_limited",
     "api_version",
     "latest_api_version",
@@ -140,6 +141,7 @@ async def test_health_is_separate_from_entity_content(
         assert health["last_failure_at"] is None
         assert health["error"] is None and health["retry_at"] is None
         assert health["rate_limited"] is False
+        assert health["retry_over_24h"] is False
     vma = report["sources"]["vma"]
     assert vma["older_snapshots"] == _NO_OLDER
     assert vma["api_version"] == "3.0.1"
