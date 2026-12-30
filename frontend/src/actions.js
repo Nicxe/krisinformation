@@ -28,17 +28,14 @@ function validateTarget(target, legacyData = false) {
   }
 }
 
-export function targetedAction(action) {
-  return action?.action === 'perform-action' &&
-    [action.target, action.data, action.service_data].some((value) =>
-      record(value) && targetKeys.some((key) => key in value));
+export function confirmByDefault(action) {
+  // 2.6.0 ignored every perform-action, including direct script calls.
+  return action?.action === 'perform-action';
 }
 
 function confirmAction(action, user, label) {
   const confirm = action.confirmation;
-  // Targeted perform-action could be inert on older installations. Require
-  // an explicit choice before a saved dashboard can start calling it.
-  if (confirm === undefined) return !targetedAction(action) || window.confirm(label) === true;
+  if (confirm === undefined) return !confirmByDefault(action) || window.confirm(label) === true;
   if (confirm === false) return true;
   if (confirm === true) return window.confirm(label) === true;
   requireValid(record(confirm) && Object.keys(confirm).every((key) =>

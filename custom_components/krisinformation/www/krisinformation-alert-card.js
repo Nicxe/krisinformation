@@ -741,16 +741,12 @@ function validateTarget(target, legacyData = false) {
 		requireValid(targetKeys.includes(key) && ids.length && ids.every((id) => nonempty(id) && id === id.trim() && (key !== "entity_id" || entityId.test(id))));
 	}
 }
-function targetedAction(action) {
-	return action?.action === "perform-action" && [
-		action.target,
-		action.data,
-		action.service_data
-	].some((value) => record(value) && targetKeys.some((key) => key in value));
+function confirmByDefault(action) {
+	return action?.action === "perform-action";
 }
 function confirmAction(action, user, label) {
 	const confirm = action.confirmation;
-	if (confirm === void 0) return !targetedAction(action) || window.confirm(label) === true;
+	if (confirm === void 0) return !confirmByDefault(action) || window.confirm(label) === true;
 	if (confirm === false) return true;
 	if (confirm === true) return window.confirm(label) === true;
 	requireValid(record(confirm) && Object.keys(confirm).every((key) => [
@@ -2527,7 +2523,7 @@ var KrisinformationAlertCardEditor = class extends i {
         ></ha-form>
         ${actionNames.map((name) => {
 			const action = actions[name];
-			if (!targetedAction(action) || action.confirmation !== void 0 && typeof action.confirmation !== "boolean") return null;
+			if (!confirmByDefault(action) || action.confirmation !== void 0 && typeof action.confirmation !== "boolean") return null;
 			const label = `${this._text("confirm_target")} · ${this._text(name)}`;
 			return b`<div class="confirm-target">
             <span>${label}</span>
@@ -2542,7 +2538,7 @@ var KrisinformationAlertCardEditor = class extends i {
 	}
 	_setConfirmation(name, checked) {
 		const action = this._config[name];
-		if (!targetedAction(action) || typeof checked !== "boolean" || action.confirmation !== void 0 && typeof action.confirmation !== "boolean") return;
+		if (!confirmByDefault(action) || typeof checked !== "boolean" || action.confirmation !== void 0 && typeof action.confirmation !== "boolean") return;
 		this._config = {
 			...this._config,
 			[name]: {

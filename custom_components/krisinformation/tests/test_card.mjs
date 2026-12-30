@@ -182,6 +182,32 @@ const sourceGroups = card._renderGrouped(combined);
 assert.deepEqual(sourceGroups.map((group) => group.values[0]), ['VMA', 'News', 'Notices']);
 
 const Editor = customElements.get('krisinformation-alert-card-editor');
+const scriptCard = new Card();
+const scriptCalls = [];
+scriptCard.hass = {
+  ...card.hass,
+  user: { id: 'operator' },
+  services: { script: { fake_evening: { fields: {} } } },
+  callService: async (...args) => { scriptCalls.push(args); },
+};
+const scriptAction = Object.freeze({ action: 'perform-action', perform_action: 'script.fake_evening' });
+let asked = 0;
+window.confirm = () => { asked++; return false; };
+scriptCard.setConfig({ entity: 'sensor.vma', tap_action: scriptAction });
+await scriptCard._activate('tap', scriptCard._visibleAlerts()[0]);
+assert.equal(asked, 1, 'saved scripts require a choice even without any target fields');
+assert.deepEqual(scriptCalls, []);
+const exemptScript = { ...scriptAction, confirmation: { exemptions: [{ user: 'operator' }] } };
+scriptCard.setConfig({ entity: 'sensor.vma', tap_action: exemptScript });
+await scriptCard._activate('tap', scriptCard._visibleAlerts()[0]);
+assert.deepEqual(scriptCalls, [['script', 'fake_evening', {}, undefined]]);
+assert.equal(asked, 1);
+scriptCard.hass = { ...scriptCard.hass, user: { id: 'another' } };
+await scriptCard._activate('tap', scriptCard._visibleAlerts()[0]);
+assert.equal(asked, 2);
+assert.equal(scriptCalls.length, 1);
+delete window.confirm;
+
 const priorityEditor = new Editor();
 priorityEditor.hass = card.hass;
 const savedOrder = Object.freeze({
