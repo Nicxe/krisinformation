@@ -62,7 +62,10 @@ Permanent entry removal clears the in-memory clocks and attempts to delete
 the source times, revision history and content history separately. If a
 file cannot be deleted, it may remain on disk. The integration logs a
 warning and still tries the other files. No CAP text or event baseline is restored.
-Revision boundaries are scoped by entry, environment and area. They survive
+Revision boundaries are scoped by entry, environment and area. A reload
+can discard a response still being fetched. Once accepted, its source time
+and revision write survive cancellation of the scheduled refresh. A replacement
+coordinator waits for the previous writer before loading history. Boundaries survive
 reloads when storage works, normally for at least 24 hours and through
 the latest known expiry. If a superseded alert first appears while its
 boundary still exists, its later expiry also extends that boundary. This
