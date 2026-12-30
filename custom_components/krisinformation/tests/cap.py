@@ -5,7 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from pytest_homeassistant.common import MockConfigEntry
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
@@ -55,7 +55,12 @@ class VmaFeed:
 
     def listen(self, *names: str) -> None:
         for name in names:
-            self.hass.bus.async_listen(name, self.events.append)
+            self.hass.bus.async_listen(name, self._record_event)
+
+    @callback
+    def _record_event(self, event: Event) -> None:
+        """Record bus delivery order before executor scheduling can reorder events."""
+        self.events.append(event)
 
     @property
     def coordinator(self):
