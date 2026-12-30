@@ -35,7 +35,7 @@ def _states(feed: VmaFeed) -> dict[str, str]:
     return {row.domain: feed.hass.states.get(row.entity_id).state for row in entries}
 
 
-async def _poll_pair(feed, stale, confirmation, status=200):
+async def _poll_pair(feed, stale, confirmation, status=200, *, retry_after="600"):
     source = feed.coordinator
     accepted_at = source.health.last_success_at
     before = _states(feed)
@@ -55,7 +55,7 @@ async def _poll_pair(feed, stale, confirmation, status=200):
             url,
             json=confirmation,
             status=status,
-            headers={"Retry-After": "600"},
+            headers={"Retry-After": retry_after},
         )
 
     feed.http.get(feed.url, side_effect=respond)
@@ -153,6 +153,50 @@ async def test_unconfirmed_recheck_cannot_clear_or_replay(
         assert feed.http.call_count == 0
         freezer.tick(timedelta(seconds=600))
     await feed.poll(snapshot(cap_alert, timestamp=NEXT))
+    assert _states(feed) == {"sensor": "1", "binary_sensor": "on"}
+    assert not feed.events
+
+
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize(
+    "header,wait,local_delay",
+    [("Fri, 31 Dec 9999 23:59:59 -0100", 120, 120), ("172800", 172800, 86400)],
+)
+async def test_confirmation_retry_after_holds_until_deadline(
+    vma_feed, cap_alert, freezer, status, header, wait, local_delay
+):
+    """Local wakeups cannot shorten the confirmation's actual request pause."""
+    feed = vma_feed
+    feed.listen("krisinformation_missing_alert", "krisinformation_expired_alert")
+    cap_alert["info"][0]["expires"] = "2026-12-04T10:00:00Z"
+    await feed.start(snapshot(cap_alert))
+    freezer.move_to(NEXT)
+    health = await _poll_pair(
+        feed, snapshot(cap_alert, timestamp=BEHIND), None, status, retry_after=header
+    )
+    source = feed.coordinator
+    deadline = datetime.fromisoformat(NEXT) + timedelta(seconds=wait)
+    assert health["error"] == ("rate_limited" if status == 429 else "unavailable")
+    assert health["older_snapshots"]["rechecks"] == 1
+    assert health["older_snapshots"]["confirmed"] == 0
+    assert datetime.fromisoformat(health["retry_at"]) == deadline
+    assert source.last_exception.retry_after == local_delay
+    assert set(_states(feed).values()) == {"unavailable"}
+    assert not feed.events
+
+    feed.http.clear_requests()
+    for remaining in (wait, wait // 2, 1):
+        freezer.move_to(deadline - timedelta(seconds=remaining))
+        await source.async_refresh()
+        assert feed.http.call_count == 0
+        assert source.retry.deadline == deadline
+        assert source.last_exception.retry_after == min(remaining, local_delay)
+        assert source._history.source_time == START
+        assert not feed.events
+
+    freezer.move_to(deadline)
+    await feed.poll(snapshot(cap_alert, timestamp=deadline.isoformat()))
+    assert source.last_update_success and source.retry.deadline is None
     assert _states(feed) == {"sensor": "1", "binary_sensor": "on"}
     assert not feed.events
 

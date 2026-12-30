@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import UpdateFailed
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.krisinformation.const import (
@@ -16,6 +16,11 @@ from custom_components.krisinformation.const import (
     KRISINFORMATION_NOTICES_URL,
     PRODUCTION_BASE_URL,
 )
+
+from custom_components.krisinformation.diagnostics import (
+    async_get_config_entry_diagnostics,
+)
+from custom_components.krisinformation.retry import source_retry
 
 from .cap import CAP_TIME, snapshot
 
@@ -80,6 +85,8 @@ def _assert_wait(coordinator, source: str, seconds: int) -> None:
         (503, "1", 1),
         (429, "60", 60),
         (503, "900", 900),
+        (429, "2700", 2700),
+        (503, "Tue, 01 Dec 2026 10:04:59 GMT", 0),
     ],
 )
 async def test_retry_after_prevents_early_requests(
@@ -181,3 +188,105 @@ async def test_content_pause_survives_reload_and_other_sources_refresh(
     await after.async_refresh()
     assert aioclient_mock.call_count == 3
     assert after.last_update_success
+
+
+@pytest.mark.parametrize("source", ["vma", "news", "notices"])
+@pytest.mark.parametrize("status", [429, 503])
+async def test_impossible_date_keeps_the_fallback(
+    enabled_entry, aioclient_mock, freezer, source, status
+) -> None:
+    coordinator = getattr(enabled_entry.runtime_data, f"{source}_coordinator")
+    for attempt in range(1, 6):
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(
+            _URL[source],
+            status=status,
+            headers={"Retry-After": "Fri, 31 Dec 9999 23:59:59 -0100"},
+        )
+        delay = min(_INTERVAL[source] * 2**attempt, 900)
+        for _ in range(2):
+            await coordinator.async_refresh()
+            _assert_wait(coordinator, source, delay)
+            assert aioclient_mock.call_count == 1
+        freezer.tick(timedelta(seconds=delay))
+    _mock_success(aioclient_mock)
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success and aioclient_mock.call_count == 1
+
+
+@pytest.mark.parametrize("header", ["Fri, 31 Dec 9999 23:59:59 GMT", "99999999999"])
+async def test_extreme_deadline_across_reload_and_removal(
+    hass, enabled_entry, aioclient_mock, freezer, header
+) -> None:
+    entry = enabled_entry
+    deadline = (
+        _START + timedelta(seconds=int(header))
+        if header.isdecimal()
+        else datetime.fromisoformat("9999-12-31T23:59:59+00:00")
+    )
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(_URL["news"], status=429, headers={"Retry-After": header})
+    before = entry.runtime_data.news_coordinator
+    await before.async_refresh()
+    await before.async_refresh()
+    assert aioclient_mock.call_count == 1
+    _assert_wait(before, "news", 86400)
+    _mock_success(aioclient_mock)
+    freezer.tick(timedelta(days=1))
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    after = entry.runtime_data.news_coordinator
+    _assert_wait(after, "news", 86400)
+    assert after.retry.deadline == deadline
+    assert {
+        str(url.with_query(None)) for _, url, _, _ in aioclient_mock.mock_calls
+    } == {_URL["vma"], _URL["notices"]}
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    assert report["sources"]["news"]["retry_at"] == deadline.isoformat()
+    assert report["sources"]["news"]["retry_over_24h"] is True
+    assert header not in str(report)
+    assert source_retry(hass, "another", "news", 600).deadline is None
+    await hass.config_entries.async_remove(entry.entry_id)
+    assert source_retry(hass, entry.entry_id, "news", 600).deadline is None
+
+
+async def test_daily_wakeup_checks_deadline_without_http(
+    hass, mock_config_entry, aioclient_mock, freezer
+) -> None:
+    freezer.move_to(_START)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data=dict(mock_config_entry.data),
+        options={
+            **mock_config_entry.options,
+            "include_news": False,
+            "include_notices": False,
+        },
+        version=mock_config_entry.version,
+    )
+    _mock_success(aioclient_mock)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    source = entry.runtime_data.vma_coordinator
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(_URL["vma"], status=503, headers={"Retry-After": "90000"})
+    await source.async_refresh()
+    assert aioclient_mock.call_count == 1
+    _assert_wait(source, "vma", 86400)
+    _mock_success(aioclient_mock)
+    freezer.tick(timedelta(seconds=86402))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    _assert_wait(source, "vma", 3598)
+    assert aioclient_mock.call_count == 0
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    assert report["sources"]["vma"]["retry_over_24h"] is False
+    assert (
+        report["sources"]["vma"]["retry_at"]
+        == (_START + timedelta(seconds=90000)).isoformat()
+    )
+    freezer.tick(timedelta(seconds=3600))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert aioclient_mock.call_count == 1 and source.last_update_success
