@@ -219,6 +219,7 @@ def resolve_incidents(
     update just one of them. A reference never widens the stated incident list.
     """
     revisions: dict[str, list[dict]] = {}
+    deferred: list[dict] = []
     for message in messages:
         if (
             message["status"] not in statuses
@@ -230,6 +231,8 @@ def resolve_incidents(
         info = message["info"]
         start = info["effective"] or info["onset"]
         if message["msgType"] != "Cancel" and start and parse_time(start) > now:
+            if info["effective"]:
+                deferred.append(message)
             continue
         for incident in sorted(set(message["incidents"].split())):
             revisions.setdefault(incident, []).append(message)
@@ -312,6 +315,17 @@ def resolve_incidents(
             "replaced": sorted(replaced),
         }
         selected[incident] = {**latest, "incident_id": incident}
+
+    # A cancellation can precede the effective time of a revision it replaces.
+    # Extend only an existing boundary, including one accepted in this poll.
+    # Never select a future message or let it displace a current revision.
+    for message in deferred:
+        sent = parse_time(message["sent"]).timestamp()
+        until = parse_time(message["info"]["expires"]).timestamp()
+        for incident in set(message["incidents"].split()):
+            prior = next_history.get(incident)
+            if prior and sent <= prior["sent"] and until > prior["until"]:
+                next_history[incident] = {**prior, "until": until}
     history.clear()
     history.update(next_history)
     return selected

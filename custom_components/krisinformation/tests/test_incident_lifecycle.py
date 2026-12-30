@@ -264,6 +264,66 @@ async def test_future_update_waits_until_effective(
     assert _events(vma_feed) == [(UPDATED, "later")]
 
 
+async def test_cancellation_precedes_effective_time_of_shared_alert(
+    vma_feed: VmaFeed, cap_alert: dict, freezer
+) -> None:
+    """Cancel only A before a shared warning takes effect beyond the first day."""
+    feed = vma_feed
+    effective = "2026-12-02T12:00:00Z"
+    expiry = "2026-12-03T12:00:00Z"
+    shared = {**cap_alert, "incidents": "incident-a incident-b"}
+    shared["info"][0].update(effective=effective, expires=expiry)
+    closed = followup(shared, "Cancel", "closed-a", "2026-12-01T10:01:00Z")
+    closed["incidents"] = "incident-a"
+    private = followup(cap_alert, "Update", "private", "2026-12-01T10:00:30Z")
+    private["scope"] = "Private"
+    private["info"][0]["expires"] = "2026-12-04T12:00:00Z"
+
+    await feed.start(snapshot())
+    await feed.poll(snapshot(closed, shared, private))
+    _assert_active(feed)
+    assert _events(feed) == [(CANCELED, "closed-a")]
+    feed.events.clear()
+
+    freezer.move_to(effective)
+    await feed.poll(snapshot(shared, timestamp=effective))
+    _assert_active(feed, shared)
+    assert _events(feed) == [(NEW, shared["identifier"])]
+    assert feed.events[0].data["incident_id"] == "incident-b"
+    (active,) = feed.coordinator.data["alerts"]
+    assert active["incident_id"] == "incident-b"
+
+    # The private revision must not extend A's cancellation beyond public expiry.
+    freezer.move_to(expiry)
+    await feed.poll(snapshot(timestamp=expiry))
+    _assert_active(feed)
+    assert "incident-a" not in feed.coordinator._history.records
+
+
+async def test_newer_update_can_start_after_cancellation(
+    vma_feed: VmaFeed, cap_alert: dict, freezer
+) -> None:
+    """A later public revision can reopen the incident exactly when effective."""
+    feed = vma_feed
+    closed = followup(cap_alert, "Cancel", "closed", "2026-12-01T10:01:00Z")
+    update = followup(closed, "Update", "reopened", "2026-12-01T10:02:00Z")
+    effective = "2026-12-01T10:30:00Z"
+    update["info"] = [{**cap_alert["info"][0], "effective": effective}]
+    await feed.start(snapshot(closed, update))
+    _assert_active(feed)
+    before = "2026-12-01T10:29:59Z"
+    freezer.move_to(before)
+    await feed.poll(snapshot(update, timestamp=before))
+    _assert_active(feed)
+    assert not feed.events
+
+    freezer.move_to(effective)
+    for messages in ((update,), (closed, update)):
+        await feed.poll(snapshot(*messages, timestamp=effective))
+        _assert_active(feed, update)
+        assert _events(feed) == [(UPDATED, "reopened")]
+
+
 async def test_same_second_reference_chain_and_cancel(
     vma_feed: VmaFeed, cap_alert: dict
 ) -> None:
