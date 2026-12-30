@@ -102,9 +102,10 @@ Expired records are pruned on refresh. The integration uses
 `effective` for the start and falls back to `onset` only if needed.
 The retention deadline covers all validated language versions of that
 revision. The selected language still determines the displayed message
-and its active period. If any explicit `effective` is later than `expires`
-after time zone conversion, the VMA poll fails without changing the last
-valid comparison. Equal start and end times have no active interval.
+and its active period. If any language has an `effective` time
+later than `expires` after time zone conversion, the VMA poll fails without
+changing the last valid comparison. For this check, a missing or null
+`effective` defaults to `sent` as specified in CAP 1.2. Equal start and end times have no active interval.
 The expected event time (`onset`) can be later than the notice itself. Repeated
 older messages do not restart the 24-hour window. Stored revisions never
 restore an active state by themselves.
