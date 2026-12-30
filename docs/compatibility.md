@@ -180,6 +180,12 @@ writes. Pending startup responses remain undelivered until automations
 are ready. A process crash before saving or a notification service failure
 can still cause repeated or missed notifications.
 
+An absent or null primary ID can use `ContentId`, including zero. A malformed
+ID, malformed area list or county without a description makes the affected
+feed unavailable for that refresh. Its previous event comparison remains in
+place. Missing, null and empty area lists still count as unlocated. `Country`
+or a description of `Sverige` still counts as national content.
+
 ## Saved dashboards
 
 Keep the module filename `krisinformation-alert-card.js`, the canonical

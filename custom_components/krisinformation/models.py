@@ -78,6 +78,21 @@ def _optional_int(value: Any) -> int | None:
         return None
 
 
+def _identity(value: dict[str, Any], key: str) -> tuple[str, int | None]:
+    """Validate identities before conversion, including legacy numeric fields."""
+    identifier = _api_value(value, key)
+    content_id = _api_value(value, "ContentId")
+    if isinstance(content_id, str) and re.fullmatch(r"[+-]?[0-9]+", content_id.strip()):
+        content_id = int(content_id)
+    if content_id is not None and type(content_id) is not int:
+        raise ValueError("Invalid content ID")
+    if identifier is None:
+        return (str(content_id) if content_id is not None else ""), content_id
+    if type(identifier) not in (str, int) or not (text := _optional_text(identifier)):
+        raise ValueError("Invalid primary identifier")
+    return text, content_id
+
+
 def _parse_datetime(value: Any) -> datetime | None:
     if not value:
         return None
@@ -121,10 +136,20 @@ class ContentArea:
 
     @classmethod
     def from_api(cls, value: dict[str, Any]) -> ContentArea:
-        return cls(
-            type=_optional_text(_api_value(value, "Type")) or "",
-            description=_optional_text(_api_value(value, "Description")) or "",
-        )
+        kind = _api_value(value, "Type")
+        description = _api_value(value, "Description")
+        # v3 describes integer GeoType values but also sends named types.
+        if kind is not None and type(kind) not in (str, int):
+            raise ValueError("Invalid area type")
+        if description is not None and not isinstance(description, str):
+            raise ValueError("Invalid area description")
+        kind = _optional_text(kind) or ""
+        description = _optional_text(description) or ""
+        if not kind and description.casefold() != "sverige":
+            raise ValueError("Missing area type")
+        if kind.casefold() == "county" and not description:
+            raise ValueError("Missing county description")
+        return cls(type=kind, description=description)
 
     def as_dict(self) -> dict[str, str]:
         return {"type": self.type, "description": self.description}
@@ -162,9 +187,11 @@ def _links_from_api(value: Any) -> tuple[ContentLink, ...]:
 
 
 def _areas_from_api(value: Any) -> tuple[ContentArea, ...]:
-    if not isinstance(value, list):
+    if value is None:
         return ()
-    return tuple(ContentArea.from_api(item) for item in value if isinstance(item, dict))
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise ValueError("Invalid area list")
+    return tuple(ContentArea.from_api(item) for item in value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,15 +219,13 @@ class NewsItem:
 
     @classmethod
     def from_api(cls, value: dict[str, Any]) -> NewsItem:
-        content_id = _optional_int(_api_value(value, "ContentId"))
-        identifier = _optional_text(_api_value(value, "Identifier"))
+        identifier, content_id = _identity(value, "Identifier")
         raw_updated = _api_value(value, "Updated")
         updated = _parse_datetime(raw_updated)
         if raw_updated not in (None, "") and updated is None:
             raise ValueError("Invalid news revision time")
         return cls(
-            identifier=identifier
-            or (str(content_id) if content_id is not None else ""),
+            identifier=identifier,
             content_id=content_id,
             content_type=_optional_text(_api_value(value, "ContentTypeName")),
             headline=html_to_text(_api_value(value, "Headline")),
@@ -274,11 +299,9 @@ class NoticeItem:
 
     @classmethod
     def from_api(cls, value: dict[str, Any]) -> NoticeItem:
-        content_id = _optional_int(_api_value(value, "ContentId"))
-        identifier = _optional_text(_api_value(value, "Id"))
+        identifier, content_id = _identity(value, "Id")
         return cls(
-            identifier=identifier
-            or (str(content_id) if content_id is not None else ""),
+            identifier=identifier,
             content_id=content_id,
             content_type=_optional_text(_api_value(value, "ContentTypeName")),
             notice_type=_optional_int(_api_value(value, "NoticeType")),
