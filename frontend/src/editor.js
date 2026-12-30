@@ -1,5 +1,5 @@
 import { LitElement, html, css } from 'lit';
-import { targetedAction } from './actions.js';
+import { confirmByDefault } from './actions.js';
 import { migrateConfig } from './config.js';
 import { wrongFields } from './status.js';
 
@@ -255,7 +255,7 @@ export class KrisinformationAlertCardEditor extends LitElement {
         ></ha-form>
         ${actionNames.map((name) => {
           const action = actions[name];
-          if (!targetedAction(action) ||
+          if (!confirmByDefault(action) ||
               (action.confirmation !== undefined && typeof action.confirmation !== 'boolean')) return null;
           const label = `${this._text('confirm_target')} · ${this._text(name)}`;
           return html`<div class="confirm-target">
@@ -272,7 +272,7 @@ export class KrisinformationAlertCardEditor extends LitElement {
 
   _setConfirmation(name, checked) {
     const action = this._config[name];
-    if (!targetedAction(action) || typeof checked !== 'boolean' ||
+    if (!confirmByDefault(action) || typeof checked !== 'boolean' ||
         (action.confirmation !== undefined && typeof action.confirmation !== 'boolean')) return;
     this._config = { ...this._config, [name]: { ...action, confirmation: checked } };
     this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: this._config } }));

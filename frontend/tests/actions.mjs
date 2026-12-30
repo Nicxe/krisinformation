@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { combinedConfig, mountCard, sampleHass, withCardBrowser } from './helpers.mjs';
+import { combinedConfig, mountCard, sampleHass, tag, withCardBrowser } from './helpers.mjs';
 
 const savedModern = {
   action: 'perform-action',
@@ -26,6 +26,7 @@ await withCardBrowser(async (page) => {
     hass.states[combinedConfig.entity].attributes.alerts[0].info.instruction = 'Follow the blue markers.';
     hass.services = {
       light: { turn_on: { target: {} }, turn_off: { target: {} } },
+      script: { fake_evening: { fields: {} } },
       persistent_notification: { create: { fields: { message: { required: true } } } },
       homeassistant: { update_entity: { fields: { entity_id: { required: true } } } },
     };
@@ -111,7 +112,7 @@ await withCardBrowser(async (page) => {
   for (const [action, expected] of [
     [{ action: 'call-service', service: 'persistent_notification.create', service_data: message, target: {} },
       ['persistent_notification', 'create', message, undefined]],
-    [{ action: 'perform-action', perform_action: 'persistent_notification.create', data: message, target: {} },
+    [{ action: 'perform-action', perform_action: 'persistent_notification.create', data: message, target: {}, confirmation: false },
       ['persistent_notification', 'create', message, undefined]],
     [{ ...update, data: entity }, ['homeassistant', 'update_entity', entity, undefined]],
   ]) {
@@ -144,6 +145,8 @@ await withCardBrowser(async (page) => {
 
   for (const [action, expected] of [
     [savedModern, turnOn],
+    [{ action: 'perform-action', perform_action: 'persistent_notification.create', data: message, target: {} },
+      ['persistent_notification', 'create', message, undefined]],
     [{ action:'perform-action', perform_action:'homeassistant.update_entity', data:entity },
       ['homeassistant', 'update_entity', entity, undefined]],
   ]) {
@@ -158,6 +161,56 @@ await withCardBrowser(async (page) => {
     await tap();
     assert.equal(dialogs.length, count + 2);
     assert.deepEqual(await calls(), [expected]);
+  }
+  // 2.6.0 ignored these saved actions. Named scripts can run without a target.
+  const script = { action: 'perform-action', perform_action: 'script.fake_evening' };
+  const scriptCall = ['script', 'fake_evening', {}, undefined];
+  for (const [name, trigger] of [
+    ['tap_action', tap],
+    ['double_tap_action', async () => { await vma.dblclick(); await settle(); }],
+    ['hold_action', async () => {
+      await vma.hover();
+      await page.mouse.down();
+      await settle();
+      await page.mouse.up();
+      await settle();
+    }],
+  ]) {
+    const saved = name === 'tap_action' ? script : { ...script, target: {}, data: {} };
+    const { checked, edited } = await page.evaluate(async ({ tag, config, hass, name }) => {
+      const editor = await customElements.get(tag).getConfigElement();
+      editor.setConfig(config);
+      editor.hass = hass;
+      document.body.replaceChildren(editor);
+      await editor.updateComplete;
+      const toggle = editor.shadowRoot.querySelector('[data-confirm-action="' + name + '"]');
+      const checked = toggle?.checked;
+      let edited;
+      editor.addEventListener('config-changed', (event) => { edited = event.detail.config; });
+      if (toggle) {
+        toggle.checked = false;
+        toggle.dispatchEvent(new Event('change'));
+        await editor.updateComplete;
+      }
+      return { checked, edited };
+    }, { tag, config: { ...combinedConfig, [name]: saved }, hass: sampleHass(), name });
+    assert.equal(checked, true, name);
+    assert.deepEqual(edited, { ...combinedConfig, [name]: { ...saved, confirmation: false } });
+    const count = dialogs.length;
+    await mount({ [name]: saved });
+    accept = false;
+    await trigger();
+    assert.deepEqual(await calls(), []);
+    accept = true;
+    await trigger();
+    assert.deepEqual(await calls(), [scriptCall]);
+    assert.equal(dialogs.length, count + 2);
+    assert.ok(dialogs.slice(count).every(([type, label]) => type === 'confirm' && label.includes(script.perform_action)));
+    await mount(edited);
+    accept = false;
+    await trigger();
+    assert.equal(dialogs.length, count + 2);
+    assert.deepEqual(await calls(), [scriptCall]);
   }
   const beforeExemption = dialogs.length;
   const exempt = await mount({tap_action: {...savedModern, confirmation:{exemptions:[{user:'operator'}]}}});

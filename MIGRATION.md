@@ -48,12 +48,22 @@ Older editors sometimes saved `double_tap_action: {}`. This still opens
 the row's entity. Omitting that key runs the single tap once on a double
 tap. Use `double_tap_action: {action: none}` to disable double taps.
 
-Review saved `perform-action` calls before using the card. A targeted
-action that did nothing in 2.6.0 can now reach a service. With no
-confirmation setting, the card asks each time. Use **Ask before running**
-in the editor to make an explicit choice. Existing confirmations, user
-exemptions and legacy `call-service` actions retain their settings.
-No saved dashboard is rewritten during the upgrade.
+In 2.6.0 a long press without `hold_action` ran the tap action, and
+`hold_action: {}` opened more information. Both now do nothing. Set
+`hold_action` explicitly to keep using a long press.
+
+Review tap, double-tap and hold actions before using the updated card.
+The upgrade leaves your saved dashboard intact.
+
+* Version 2.6.0 ignored `perform-action`. These actions can now run, including
+  scripts without a target. The card asks each time unless you set a confirmation
+  rule. Use **Ask before running** in the editor to make an explicit choice.
+  Existing confirmations and user exemptions take precedence.
+* Legacy `call-service` keeps its confirmation settings. Version 2.6.0 sent only
+  `service_data`. The card now also supports `data` in its place and forwards
+  a separate `target`. Check the parameters and destination before tapping.
+  Combining both data fields or specifying destinations in both data and
+  target blocks the call.
 
 A repeated news or notice sensor displays once. Correct fields marked **Wrong sensor** in the editor. Existing sensor names and explicit sorting are preserved. For a legacy service action with an entity in `service_data`, omit any empty `target` field. Review [card actions and links](README.md#card-actions-and-links) before relying on service calls.
 
