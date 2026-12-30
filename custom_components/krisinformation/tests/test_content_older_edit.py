@@ -25,6 +25,7 @@ _LATER = "2026-12-01T10:01:00Z"
 
 @pytest.fixture
 async def feed(
+    request: pytest.FixtureRequest,
     source: str,
     hass: HomeAssistant,
     aioclient_mock: AiohttpClientMocker,
@@ -48,7 +49,12 @@ async def feed(
     entry = mock_config_entry
     entry.add_to_hass(hass)
     hass.config_entries.async_update_entry(
-        entry, options={**entry.options, f"include_{source}": True}
+        entry,
+        options={
+            **entry.options,
+            f"include_{source}": True,
+            **getattr(request, "param", {}),
+        },
     )
     events: list[Event] = []
     suffix = "news" if news else "notice"
@@ -218,3 +224,65 @@ async def test_abandoned_poll_cannot_confirm_older_edit(
     shown, _ = await poll(older)
     assert shown == {"a": "Earlier"}
     assert [event.data["reason"] for event in events] == ["updated"]
+
+
+@pytest.mark.parametrize("source", ["news", "notices"])
+@pytest.mark.parametrize("feed", [{"max_items": 1}], indirect=True)
+@pytest.mark.parametrize(
+    "metadata", ["2026-12-01T09:55:00Z", "2026-12-01T09:55:00", None]
+)
+async def test_same_revision_keeps_comparable_time_and_display_rank(
+    feed, source, metadata, mock_config_entry
+) -> None:
+    """An earlier or missing date cannot promote a different item or stale edit."""
+    current, older, poll, events, initial = feed
+    news = source == "news"
+    changed = "Updated" if news else "ChangedDate"
+    other = {
+        **current,
+        ("Identifier" if news else "Id"): "b",
+        "ContentId": 405,
+        "Headline": "Other",
+        changed: "2026-12-01T09:58:00Z",
+    }
+    refresh = {**current, changed: metadata, "ImageLink": "https://example.org/new.jpg"}
+    shown, saved = await poll(refresh, other)
+    assert shown == {"a": "Current"}
+    assert saved["a"] == initial
+    coordinator = getattr(mock_config_entry.runtime_data, f"{source}_coordinator")
+    assert coordinator.data[0].image_url == refresh["ImageLink"]
+    assert await poll(older, other) == (shown, saved)
+    assert await poll(current, other) == (shown, saved)
+    assert [(e.data["reason"], e.data["identifier"]) for e in events] == [("new", "b")]
+
+
+@pytest.mark.parametrize("source", ["news", "notices"])
+@pytest.mark.parametrize(
+    ("field", "value"), [("Type", "county"), ("Description", "STOCKHOLMS LÄN")]
+)
+async def test_case_only_area_change_does_not_bypass_confirmation(
+    feed, field: str, value: str
+) -> None:
+    """Filter-equivalent areas still require confirmation of an earlier text."""
+    _, older, poll, events, initial = feed
+    area = {**older["Area"][0], field: value}
+    candidate = {**older, "Area": [area]}
+    assert await poll(candidate) == ({"a": "Current"}, {"a": initial})
+    assert not events
+    shown, _ = await poll(candidate)
+    assert shown == {"a": "Earlier"}
+    assert [event.data["reason"] for event in events] == ["updated"]
+
+
+@pytest.mark.parametrize("source", ["notices"])
+@pytest.mark.parametrize(
+    "feed", [{"include_smhi_weather_warnings": False}], indirect=True
+)
+async def test_smhi_filter_still_applies_to_earlier_edits(feed) -> None:
+    """A newly identified weather warning leaves the filtered feed immediately."""
+    _, older, poll, events, _ = feed
+    warning = {**older, "Layout": {"Icon": "warning_SMHI_class_2"}}
+    assert await poll(warning) == ({}, {})
+    shown, _ = await poll(older)
+    assert shown == {"a": "Earlier"}
+    assert [event.data["reason"] for event in events] == ["filtered_out", "new"]

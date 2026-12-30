@@ -216,6 +216,11 @@ and `ChangedDate` (notices) can delay an older edit. `Published` can still
 order duplicates within one response. Conflicting duplicates without
 comparable times invalidate the response. A single undated item, an equal
 edit time or an edit with no time zone can still change content immediately.
+For unchanged editorial content, an earlier or missing edit time does not
+replace the last comparable edit time used for confirmation and the sensor
+display limit. The article attributes still show the latest response fields.
+Changing only the letter case of an area type or name does not bypass the
+check for an older edit.
 
 The previous article stays visible on the first older edit. The same editorial
 revision on the next successful response is accepted, even if its timestamp

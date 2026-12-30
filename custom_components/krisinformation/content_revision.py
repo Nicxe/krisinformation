@@ -60,6 +60,11 @@ def _edit_time(item: NewsItem | NoticeItem) -> datetime | None:
     return value if value is not None and value.tzinfo is not None else None
 
 
+def _filter_areas(item: NewsItem | NoticeItem) -> set[tuple[str, str]]:
+    """Match the case-insensitive geography filter without changing stored hashes."""
+    return {(area.type.casefold(), area.description.casefold()) for area in item.areas}
+
+
 class ContentEdits(Generic[_Item]):
     """Confirm older edits on the next successful snapshot, in memory only."""
 
@@ -67,6 +72,7 @@ class ContentEdits(Generic[_Item]):
         self._scope: str | None = None
         self._accepted: dict[str, _Item] = {}
         self._pending: dict[str, str] = {}
+        self._edit_times: dict[str, datetime] = {}
 
     def prepare(
         self, items: tuple[_Item, ...], scope: str
@@ -74,11 +80,16 @@ class ContentEdits(Generic[_Item]):
         """Stage a selection without affecting an entry that may replace this one."""
         accepted = {}
         pending = {}
+        edit_times = {}
+        reorder = False
         for item in items:
             key = item.identifier
             prior = self._accepted.get(key) if self._scope == scope else None
             accepted[key] = item
-            if prior is None or set(item.areas) != set(prior.areas):
+            timestamp = _edit_time(item)
+            if timestamp is not None:
+                edit_times[key] = timestamp
+            if prior is None or _filter_areas(item) != _filter_areas(prior):
                 continue
             # Never keep a previously visible item through a filter change.
             if (
@@ -88,28 +99,37 @@ class ContentEdits(Generic[_Item]):
                 continue
             if isinstance(item, NewsItem) and item.is_test != prior.is_test:
                 continue
-            timestamp = _edit_time(item)
-            previous = _edit_time(prior)
-            if timestamp is None or previous is None or timestamp >= previous:
+            previous = self._edit_times.get(key)
+            if previous is None or (timestamp is not None and timestamp >= previous):
                 continue
             revision = content_revision(item)
             if revision == content_revision(prior):
+                # Accept fresh presentation fields without letting an earlier
+                # or missing date weaken the evidence for this revision.
+                edit_times[key] = previous
+                reorder = True
+                continue
+            if timestamp is None:
                 continue
             # Confirmation follows the editorial revision, even if a provider
             # adjusts metadata while both timestamps are still older.
             if self._pending.get(key) != revision:
                 pending[key] = revision
                 accepted[key] = prior
+                edit_times[key] = previous
 
         def commit() -> None:
             self._scope = scope
             self._accepted = accepted
             self._pending = pending
+            self._edit_times = edit_times
 
-        if pending:
+        if pending or reorder:
             items = tuple(
                 sorted(
-                    accepted.values(), key=lambda row: row.sort_datetime, reverse=True
+                    accepted.values(),
+                    key=lambda row: edit_times.get(row.identifier, row.sort_datetime),
+                    reverse=True,
                 )
             )
         return items, commit
