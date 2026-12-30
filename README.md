@@ -324,11 +324,17 @@ actions:
 
 In the automation editor, choose **Manual event received** and enter `krisinformation_new_alert` as the event type. To use either mobile example below, create a new automation, choose **Edit in YAML**, paste the example and replace both `REPLACE_WITH_YOUR_ENTRY_ID` and `notify.mobile_app_your_phone`.
 
+Each mobile example has its own [Home Assistant queue](https://www.home-assistant.io/docs/automation/modes/). The limit of 50 includes the running notification and up to 49 waiting. If a call takes five seconds, the last of 50 may wait over four minutes. When the queue is full, Home Assistant logs a warning and drops the incoming run. Other automations can still receive the event. The integration does not replay it on the next poll.
+
+An accepted run does not confirm delivery to a phone. For frequent news bursts or a slow service, consider a single summary of current articles. Keep urgent warnings in a separate automation. To apply these limits to existing copies, edit each automation yourself.
+
 SR uses the Common Alerting Protocol (CAP) for VMA messages. The automation reads the alert text from `trigger.event.data.info.description`. Other useful fields under `info` are `headline`, `instruction` and `severity`. Some fields can be empty, so the example provides fallback text.
 
 ```yaml
 alias: "Krisinformation new VMA"
 mode: queued
+max: 50
+max_exceeded: warning
 triggers:
   - trigger: event
     event_type: krisinformation_new_alert
@@ -355,6 +361,8 @@ New and updated news and notice events include `source` (`news` or `notices`) an
 ```yaml
 alias: "Krisinformation new article"
 mode: queued
+max: 50
+max_exceeded: warning
 triggers:
   - trigger: event
     event_type: krisinformation_new_news

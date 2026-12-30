@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
+import logging
 from pathlib import Path
 import re
 
 import pytest
 import yaml
-from homeassistant.core import Event, HomeAssistant, ServiceCall
+from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry, async_mock_service
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
@@ -224,3 +226,124 @@ async def test_documented_demo_is_local(
     assert call.data["title"] == payload["info"]["headline"]
     assert call.data["message"] == payload["info"]["description"]
     assert not phone
+
+
+@pytest.mark.parametrize("source", ["news", "vma"])
+@pytest.mark.parametrize(
+    "size,blocked",
+    [(1, True), (10, True), (12, True), (50, True), (51, True), (12, False)],
+)
+async def test_mobile_notification_queue(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    examples,
+    news_response: list[dict],
+    cap_alert: dict,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    size: int,
+    blocked: bool,
+) -> None:
+    """Hold the first local service call until HA has handled the whole burst."""
+    news = source == "news"
+    event_type = "krisinformation_new_news" if news else "krisinformation_new_alert"
+    (automation,) = [
+        a for a in examples[0] if a["triggers"][0].get("event_type") == event_type
+    ]
+    calls = async_mock_service(hass, "notify", "mobile_app_your_phone")
+    events = []
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    registry = type(hass.services)
+    original = registry.async_call
+
+    async def delay_return(self, domain, service, *args, **kwargs):
+        result = await original(self, domain, service, *args, **kwargs)
+        if self is hass.services and (domain, service) == (
+            "notify",
+            "mobile_app_your_phone",
+        ):
+            started.set()
+            if blocked:
+                await release.wait()
+        return result
+
+    @callback
+    def observe(event: Event) -> None:
+        events.append(event)
+
+    def rejected() -> int:
+        return sum(
+            "Maximum number of runs exceeded" in record.getMessage()
+            and record.levelno == logging.WARNING
+            for record in caplog.records
+        )
+
+    monkeypatch.setattr(registry, "async_call", delay_return)
+    assert await async_setup_component(hass, "automation", {"automation": [automation]})
+    await hass.async_block_till_done()
+    (state,) = hass.states.async_all("automation")
+    entry = mock_config_entry
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "include_news": news}
+    )
+    aioclient_mock.get(PRODUCTION_BASE_URL, json=snapshot())
+    if news:
+        aioclient_mock.get(KRISINFORMATION_NEWS_URL, json=[])
+    hass.bus.async_listen(event_type, observe)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not calls and not events
+    labels = [f"item-{n:02}" for n in range(size)]
+    aioclient_mock.clear_requests()
+    if news:
+        rows = [
+            {**news_response[0], "Identifier": label, "Headline": label}
+            for label in labels
+        ]
+        aioclient_mock.get(KRISINFORMATION_NEWS_URL, json=rows)
+        coordinator = entry.runtime_data.news_coordinator
+    else:
+        messages = [
+            {
+                **cap_alert,
+                "incidents": label,
+                "identifier": label,
+                "info": [{**cap_alert["info"][0], "headline": label}],
+            }
+            for label in labels
+        ]
+        aioclient_mock.get(PRODUCTION_BASE_URL, json=snapshot(*messages))
+        coordinator = entry.runtime_data.vma_coordinator
+    caplog.clear()
+    try:
+        async with asyncio.timeout(5):
+            await coordinator.async_refresh()
+            await started.wait()
+            if blocked:
+                while (
+                    hass.states.get(state.entity_id).attributes["current"] + rejected()
+                    < size
+                ):
+                    await asyncio.sleep(0)
+                assert hass.states.get(state.entity_id).attributes["current"] == min(
+                    size, 50
+                )
+                assert [call.data["title"] for call in calls] == labels[:1]
+    finally:
+        release.set()
+        await hass.async_block_till_done()
+    assert [event.data["identifier"] for event in events] == labels
+    assert hass.states.get(state.entity_id).attributes["current"] == 0
+    assert [call.data["title"] for call in calls] == labels[:50]
+    assert rejected() == max(0, size - 50)
+    assert automation["max"] == 50 and automation["max_exceeded"] == "warning"
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert aioclient_mock.call_count == 2
+    assert len(events) == size and len(calls) == min(size, 50)
+    assert rejected() == max(0, size - 50)
