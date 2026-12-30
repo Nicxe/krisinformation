@@ -191,6 +191,12 @@ comparison after upgrading from the old revision format, a text change
 under the same ID can be silent. New and removed IDs still participate
 in the comparison. A removed item has `confirmed: false`. Changes to the
 display limit do not remove items from event tracking.
+
+During a regular refresh, enabled content sensors publish the new count and
+visible items before the matching events fire. The article that triggered
+an event can be outside the display limit. Use `trigger.event.data` to read
+the article, including when a sensor is disabled or still loading.
+
 News and notices share an ordered history. Reloading while a dispatched
 event is being saved preserves its comparison in memory, even if the
 scheduled poll is canceled. A later successful poll can retry failed

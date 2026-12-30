@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 import json
 import logging
-from typing import Any
+from typing import Any, TypeVar
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import (
@@ -47,7 +48,7 @@ from .health import SourceHealth
 from .retry import RetryPolicy, source_retry
 from .runtime_data import EntryGuard
 from .models import NewsItem, NoticeItem
-from .event_tracker import ContentEventTracker
+from .event_tracker import ContentDelivery, ContentEventTracker
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -79,6 +80,12 @@ def _entry_option(entry: ConfigEntry, key: str, default: Any) -> Any:
     return entry.data.get(key, default)
 
 
+def _display_limit(entry: ConfigEntry) -> int:
+    """Accept an exact whole number from storage without rewriting saved options."""
+    limit = _entry_option(entry, CONF_MAX_ITEMS, MAX_ITEMS_DEFAULT)
+    return int(limit) if isinstance(limit, float) and limit.is_integer() else limit
+
+
 def _content_scope(entry: ConfigEntry, source: str) -> str:
     """Return a stable key for options that change content event membership."""
     scope = {
@@ -108,7 +115,31 @@ def _content_scope(entry: ConfigEntry, source: str) -> str:
     return json.dumps(scope, sort_keys=True, separators=(",", ":"))
 
 
-class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]):
+_Item = TypeVar("_Item", NewsItem, NoticeItem)
+
+
+class _ContentCoordinator(DataUpdateCoordinator[tuple[_Item, ...]]):
+    """Keep content events in the same loop turn as their sensor update."""
+
+    _delivery: ContentDelivery | None = None
+    _writing: asyncio.Task[None] | None = None
+
+    @callback
+    def async_update_listeners(self) -> None:
+        """Publish the complete filtered diff after the bounded sensor state."""
+        delivery, self._delivery = self._delivery, None
+        super().async_update_listeners()
+        if delivery is not None and self.last_update_success:
+            self._writing = delivery()
+
+    async def async_refresh(self) -> None:
+        """Keep manual refresh awaitable through its write, even on slow storage."""
+        await super().async_refresh()
+        if self._writing is not None:
+            await asyncio.shield(self._writing)
+
+
+class KrisinformationNewsCoordinator(_ContentCoordinator[NewsItem]):
     """Update Krisinformation news independently from other sources."""
 
     def __init__(
@@ -182,9 +213,10 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
         )
         filtered_items = tuple(filtered)
         if self._event_tracker:
-            await self._event_tracker.async_process(
+            self._delivery = await self._event_tracker.async_process(
                 "news",
                 filtered_items,
+                after_listeners=True,
                 scope=scope,
                 unfiltered_ids=snapshot.unfiltered_ids,
                 commit=commit,
@@ -194,12 +226,10 @@ class KrisinformationNewsCoordinator(DataUpdateCoordinator[tuple[NewsItem, ...]]
         self._entry_guard.ensure_current(self)
         self.retry.success()
         self.health.success()
-        return filtered_items[
-            : _entry_option(self._entry, CONF_MAX_ITEMS, MAX_ITEMS_DEFAULT)
-        ]
+        return filtered_items[: _display_limit(self._entry)]
 
 
-class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, ...]]):
+class KrisinformationNoticesCoordinator(_ContentCoordinator[NoticeItem]):
     """Update Krisinformation notices independently from other sources."""
 
     def __init__(
@@ -280,9 +310,10 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
         )
         filtered_items = tuple(filtered)
         if self._event_tracker:
-            await self._event_tracker.async_process(
+            self._delivery = await self._event_tracker.async_process(
                 "notices",
                 filtered_items,
+                after_listeners=True,
                 scope=scope,
                 unfiltered_ids=frozenset(item.identifier for item in items),
                 commit=commit,
@@ -292,6 +323,4 @@ class KrisinformationNoticesCoordinator(DataUpdateCoordinator[tuple[NoticeItem, 
         self._entry_guard.ensure_current(self)
         self.retry.success()
         self.health.success()
-        return filtered_items[
-            : _entry_option(self._entry, CONF_MAX_ITEMS, MAX_ITEMS_DEFAULT)
-        ]
+        return filtered_items[: _display_limit(self._entry)]
