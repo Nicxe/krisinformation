@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import MockConfigEntry
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMockResponse
@@ -296,3 +297,168 @@ async def test_ineligible_snapshot_fails_without_extra_traffic(
     assert feed.coordinator.health.error == "older_snapshot"
     assert set(_states(feed).values()) == {"unavailable"}
     assert not feed.events
+
+
+_SIX_BACK = (START - timedelta(seconds=6)).isoformat()
+
+
+@pytest.mark.parametrize("environment", ["production", "test"])
+async def test_equivalent_empty_window(
+    hass, aioclient_mock, mock_config_entry, cap_alert, freezer, environment
+):
+    """Reuse only an empty baseline without rolling it forward or writing it."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data=dict(mock_config_entry.data),
+        options={**mock_config_entry.options, "api_environment": environment},
+        version=5,
+        minor_version=2,
+    )
+    feed = VmaFeed(hass, aioclient_mock, entry)
+    feed.listen("krisinformation_missing_alert", "krisinformation_expired_alert")
+    await feed.start(snapshot())
+    source = feed.coordinator
+    baseline = source.data
+    older = snapshot(timestamp=_SIX_BACK)
+    with (
+        patch.object(source._history, "remember_time") as remember,
+        patch.object(source, "_schedule_revision_save") as save,
+    ):
+        for index, seconds in enumerate((60, 120), start=1):
+            now = START + timedelta(seconds=seconds)
+            freezer.move_to(now)
+            await feed.poll(older)
+            assert _states(feed) == {"sensor": "0", "binary_sensor": "off"}
+            assert source.data is baseline and source._history.source_time == START
+            report = await async_get_config_entry_diagnostics(hass, entry)
+            health = report["sources"]["vma"]
+            assert health["last_success"] and health["error"] is None
+            assert datetime.fromisoformat(health["last_attempt_at"]) == now
+            assert datetime.fromisoformat(health["last_success_at"]) == START
+            stats = health["older_snapshots"]
+            assert stats["total"] == stats["consecutive"] == index
+            assert stats["last_lag_seconds"] == 6 and not stats["last_content_changed"]
+            assert stats["rechecks"] == stats["confirmed"] == 0
+        # The count bound applies even before the 150-second limit.
+        freezer.tick(timedelta(seconds=1))
+        await feed.poll(older)
+        assert set(_states(feed).values()) == {"unavailable"}
+        assert source.health.error == "older_snapshot"
+        remember.assert_not_called()
+        save.assert_not_called()
+    await feed.poll(snapshot())
+    assert _states(feed) == {"sensor": "0", "binary_sensor": "off"}
+    assert source.health.older_snapshots.consecutive == 0
+    assert not feed.events
+
+
+@pytest.mark.parametrize(
+    "case", ["late", "large", "error", "invalid", "filtered", "active", "reload"]
+)
+async def test_no_empty_reuse_outside_safe_baseline(vma_feed, cap_alert, freezer, case):
+    feed = vma_feed
+    feed.listen("krisinformation_missing_alert", "krisinformation_expired_alert")
+    if case == "filtered":
+        cap_alert["status"] = "Test"
+    previous = snapshot(cap_alert) if case in {"filtered", "active"} else snapshot()
+    await feed.start(previous)
+    freezer.move_to(NEXT)
+    lag = 6.001 if case == "large" else 6
+    older = snapshot(timestamp=(START - timedelta(seconds=lag)).isoformat())
+    if case == "error":
+        await feed.poll(status=500)
+    elif case == "invalid":
+        await feed.poll({"timestamp": _SIX_BACK})
+        assert feed.coordinator.health.error == "invalid_response"
+    elif case == "late":
+        await feed.poll(older)
+        assert feed.coordinator.last_update_success
+        freezer.move_to(START + timedelta(seconds=150.001))
+    elif case == "reload":
+        feed.http.clear_requests()
+        feed.http.get(feed.url, json=older)
+        await feed.hass.config_entries.async_reload(feed.entry.entry_id)
+        await feed.hass.async_block_till_done()
+        assert feed.entry.state is ConfigEntryState.SETUP_RETRY
+        assert not feed.events
+        return
+    await feed.poll(older)
+    assert feed.coordinator.health.error == "older_snapshot"
+    assert set(_states(feed).values()) == {"unavailable"}
+    assert feed.coordinator._history.source_time == START
+    await feed.poll(previous)
+    assert _states(feed)["binary_sensor"] == ("on" if case == "active" else "off")
+    assert not feed.events
+
+
+@pytest.mark.parametrize(
+    "kind,reason", [("Alert", "new"), ("Update", "updated"), ("Cancel", "canceled")]
+)
+async def test_changed_older_feed_needs_current_confirmation(
+    vma_feed, cap_alert, freezer, kind, reason
+):
+    """A fresh public revision in a lagging response deserves a bounded recheck."""
+    feed = vma_feed
+    await feed.start(snapshot() if kind == "Alert" else snapshot(cap_alert))
+    freezer.move_to(NEXT)
+    if kind == "Alert":
+        await feed.poll(snapshot(timestamp=_SIX_BACK))
+        freezer.tick(timedelta(minutes=1))
+        await feed.poll(snapshot(timestamp=_SIX_BACK))
+        freezer.tick(timedelta(minutes=1))
+        message = cap_alert
+    else:
+        message = followup(cap_alert, kind, "latest", NEXT)
+    current = snapshot(message, timestamp=NEXT)
+    health = await _poll_pair(feed, snapshot(message, timestamp=_SIX_BACK), current)
+    assert health["older_snapshots"]["confirmed"] == 1
+    assert health["older_snapshots"]["different"] == 1
+    assert _states(feed)["binary_sensor"] == ("off" if kind == "Cancel" else "on")
+    await feed.poll(current)
+    assert [event.data["reason"] for event in feed.events] == [reason]
+
+
+@pytest.mark.parametrize(
+    "kind,reason", [("Alert", "new"), ("Update", "updated"), ("Cancel", "canceled")]
+)
+async def test_lagging_revision_cannot_confirm_itself(
+    vma_feed, cap_alert, freezer, kind, reason
+):
+    feed = vma_feed
+    await feed.start(snapshot() if kind == "Alert" else snapshot(cap_alert))
+    freezer.move_to(NEXT)
+    message = (
+        cap_alert if kind == "Alert" else followup(cap_alert, kind, "latest", NEXT)
+    )
+    older = snapshot(message, timestamp=_SIX_BACK)
+    health = await _poll_pair(feed, older, older)
+    assert health["error"] == "older_snapshot"
+    assert health["count"] == (0 if kind == "Alert" else 1)
+    assert feed.coordinator._history.source_time == START and not feed.events
+    current = snapshot(message, timestamp=NEXT)
+    await feed.poll(current)
+    await feed.poll(current)
+    assert [event.data["reason"] for event in feed.events] == [reason]
+
+
+@pytest.mark.parametrize("case", ["filtered", "private", "cooldown", "large"])
+async def test_changed_lag_does_not_bypass_confirmation_limits(
+    vma_feed, cap_alert, freezer, case
+):
+    feed = vma_feed
+    await feed.start(snapshot())
+    freezer.move_to(NEXT)
+    if case == "cooldown":
+        await _poll_pair(feed, snapshot(timestamp=BEHIND), snapshot())
+        freezer.tick(timedelta(minutes=1))
+    elif case == "filtered":
+        cap_alert["status"] = "Test"
+    elif case == "private":
+        cap_alert["scope"] = "Private"
+    stamp = "2026-12-01T10:04:53Z" if case == "large" else _SIX_BACK
+    await feed.poll(snapshot(cap_alert, timestamp=stamp))
+    assert feed.coordinator.health.error == "older_snapshot" and not feed.events
+    assert feed.coordinator._history.source_time == START
+    if case in {"cooldown", "large"}:
+        await feed.poll(snapshot(cap_alert, timestamp=NEXT))
+        assert [event.data["reason"] for event in feed.events] == ["new"]

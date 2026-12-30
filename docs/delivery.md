@@ -13,16 +13,18 @@ Repeat those checks during a separately approved promotion.
    [migration notes](../MIGRATION.md). Run the README automations with local
    service doubles. Confirm that a test message, a different entry and
    recovery from unavailable do not send a production notification.
-3. Compare the HA development component, installed resource and served module
-   against the tested revision. Verify setup, reload, restart, the four
-   entities and their availability independently. Never attach a real
-   notification service to the test feed.
-4. Observe the unchanged candidate on a development instance for at least
-   24 hours. If older SR responses recur, extend observation to 48 hours.
-   Record source health, stale totals, changed content, maximum consecutive
-   failures, recovery times and effects on the other sources. A reload
-   resets the counters. Record interruptions and restart the observation
-   window if the version changes.
+3. Install the tested package in an isolated Home Assistant instance with
+   controlled local responses. Compare the installed component, resource
+   and served module with the package. Verify setup, reload, restart, the
+   four entities, events and independent recovery from source failures.
+   Never attach a real notification service to the test feed.
+4. Run the fixed regressions once on the final candidate, including the
+   lagging empty SR sequence, changed CAP messages, event order, direct
+   state triggers, upgrade and rollback. Simulate multi-day boundaries.
+   Run independent checks in parallel and aim for 15–30 minutes excluding
+   CI queues. Record failures, recovery, diagnostics and the tested revision.
+   Do not wait for a live warning. Extend observation only for a specific
+   unresolved real-time failure with a measurement goal and a time limit.
 5. Review the combined changes and remaining operational risks. Hold
    promotion for unexplained losses of coverage, duplicate notifications,
    replayed cancellations, failed recovery or any failed check. Promotion
@@ -156,5 +158,5 @@ alone can leave newer persisted data behind.
 
 The regression suite also replays 2,880 one-minute VMA polls with a simulated
 clock. This exercises twelve incidents including older, empty and replayed
-responses, explicit cancellations and retention cleanup. Keep the separate
-real-time development observation before a beta decision.
+responses, explicit cancellations and retention cleanup. Pair it with the short
+isolated runtime check above before a beta decision.

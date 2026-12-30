@@ -11,6 +11,7 @@ import re
 import pytest
 import yaml
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry, async_mock_service
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
@@ -120,6 +121,51 @@ async def test_documented_vma_delivery(
     assert local[-1].data["message"] == "Revised instructions"
     await _replay_excluded(feed.hass, feed.events[-1])
     assert len(local) == 3 and len(phone) == 2
+
+
+async def test_new_warning_after_lag_triggers_both_automations(
+    vma_feed: VmaFeed, cap_alert: dict, freezer, examples
+) -> None:
+    """An unavailable gap would silently break a direct off-to-on trigger."""
+    feed = vma_feed
+    await feed.start(snapshot())
+    hass = feed.hass
+    active = next(
+        row.entity_id
+        for row in er.async_entries_for_config_entry(
+            er.async_get(hass), feed.entry.entry_id
+        )
+        if row.domain == "binary_sensor"
+    )
+    phone = async_mock_service(hass, "notify", "mobile_app_your_phone")
+    state = async_mock_service(hass, "notify", "local_state_test")
+    mobile = next(
+        item for item in examples[0] if item["alias"] == "Krisinformation new VMA"
+    )
+    direct = {
+        "alias": "Direct activation",
+        "triggers": [
+            {"trigger": "state", "entity_id": active, "from": "off", "to": "on"}
+        ],
+        "actions": [
+            {"action": "notify.local_state_test", "data": {"message": "active"}}
+        ],
+    }
+    assert await async_setup_component(
+        hass, "automation", {"automation": [mobile, direct]}
+    )
+    await hass.async_block_till_done()
+    for minute in (6, 7):
+        freezer.move_to(f"2026-12-01T10:0{minute}:00Z")
+        await feed.poll(snapshot(timestamp="2026-12-01T10:04:54Z"))
+        assert hass.states.get(active).state == "off" and not phone and not state
+    freezer.move_to("2026-12-01T10:08:00Z")
+    current = snapshot(cap_alert, timestamp="2026-12-01T10:08:00Z")
+    await feed.poll(current)
+    await feed.poll(current)
+    assert hass.states.get(active).state == "on"
+    assert len(phone) == len(state) == 1
+    assert [event.data["reason"] for event in feed.events] == ["new"]
 
 
 async def test_documented_automations_ignore_sr_test_feed(
