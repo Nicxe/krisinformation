@@ -159,8 +159,13 @@ still present and valid can remain active. A genuine gap still counts as
 missing. After reload an unexpired checkpoint can prevent a premature clear
 but never makes an incident active on its own.
 Only CAP Cancel triggers `canceled_alert`. Missing and expired events
-carry the previous message with `confirmed: false`. Translations have a
-separate event. A transition through unavailable must not trigger a
+carry the previous message with `confirmed: false`. If a previously displayed
+fallback language remains valid in the feed, an inactive preferred translation
+can temporarily hide it on the sensor without repeating the announcement or
+reporting a disappearance. A translation can trigger its own event once it
+becomes valid. A genuine gap resets this comparison. An alternate language
+that was never selected does not extend the delivered alert's lifetime.
+A transition through unavailable must not trigger a
 direct on-to-off automation.
 
 Content snapshots persist per entry and scope. On the first successful

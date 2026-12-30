@@ -96,6 +96,7 @@ from .revision_history import RevisionHistory
 from .runtime_data import EntryGuard, KrisinformationRuntimeData
 from .vma import (
     InvalidFeed,
+    continuing_fallbacks,
     expired,
     multilingual_expiries,
     resolve_incidents,
@@ -528,6 +529,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
 
         # State tracking for events
         self._incident_state: Dict[str, Dict[str, Any]] = {}
+        self._fallbacks: dict[str, dict] = {}
         self._events_initialized = False
         self._delivery: _VmaDelivery | None = None
         self._selected_languages: set[tuple[str, str]] = set()
@@ -697,9 +699,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                 )
                 raise UpdateFailed("VMA snapshot predates the last successful one")
             normalized = self._normalize_data({"alerts": records}, self._get_language())
-            result = self._process_snapshot(
-                normalized, retention=multilingual_expiries(records)
-            )
+            result = self._process_snapshot(normalized, records=records)
         except TimeoutError:
             self._entry_guard.ensure_current(self)
             self.health.failure("timeout")
@@ -723,9 +723,14 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
 
     def _same_incidents(self, records: list[dict], now: datetime) -> bool:
         """Check time-dependent CAP validity without committing revision changes."""
+        statuses = self._get_filters()["statuses"]
+        if self._fallbacks != continuing_fallbacks(
+            records, self._fallbacks, statuses, now
+        ):
+            return False
         selected = resolve_incidents(
             self._normalize_data({"alerts": records}, self._get_language()),
-            self._get_filters()["statuses"],
+            statuses,
             now,
             self._history.records.copy(),
             set(),
@@ -845,11 +850,14 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         )
 
     def _process_snapshot(
-        self, messages: list[dict], *, retention: dict[str, float] | None = None
+        self, messages: list[dict], *, records: list[dict] | None = None
     ) -> dict[str, list[dict]]:
         """Use the same revisions for states and events, before display filters."""
         filters = self._get_filters()
         now = dt_util.utcnow()
+        continuing = continuing_fallbacks(
+            records or [], self._fallbacks, filters["statuses"], now
+        )
         repeated_cancels: set[str] = set()
         current = resolve_incidents(
             messages,
@@ -859,7 +867,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             repeated_cancels,
             future=self._history.deferred,
             previous=self._incident_state if self._events_initialized else None,
-            retention=retention,
+            retention=multilingual_expiries(records or []),
         )
         expired_ids = {key for key, message in current.items() if expired(message, now)}
         for key in expired_ids:
@@ -880,7 +888,11 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         result = {"alerts": active, "messages": updates}
         self._delivery = _VmaDelivery(
             result,
-            tuple(self._snapshot_events(current, expired_ids, now, repeated_cancels)),
+            tuple(
+                self._snapshot_events(
+                    current, expired_ids, now, repeated_cancels, continuing
+                )
+            ),
         )
         return result
 
@@ -906,10 +918,25 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         expired_ids: set[str],
         now: datetime,
         repeated_cancels: set[str],
+        continuing: dict[str, dict],
     ) -> Iterator[tuple[dict, str]]:
         """Compare complete snapshots. Reserve canceled for explicit CAP Cancel."""
-        previous_state = self._incident_state
+        previous_state = self._fallbacks | self._incident_state
         self._incident_state = current
+        # A preferred translation can hide an already delivered language.
+        # Never restore that language to the sensor or past a newer boundary.
+        self._fallbacks = {
+            key: message
+            for key, message in continuing.items()
+            if self._history.records.get(key, {}).get("id") == message["identifier"]
+        }
+        self._fallbacks.update(
+            (key, message)
+            for key, message in current.items()
+            if message["msgType"] != "Cancel"
+            and message["info"]["language"] != self._get_language()
+        )
+        present = self._fallbacks | current
         # Remember a delivered language only while this incident revision exists.
         selected = {
             (incident, message["identifier"])
@@ -918,7 +945,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         }
         arrived = selected - self._selected_languages
         self._selected_languages.intersection_update(
-            (incident, message["identifier"]) for incident, message in current.items()
+            (incident, message["identifier"]) for incident, message in present.items()
         )
         self._selected_languages.update(selected)
         if not self._events_initialized:
@@ -941,7 +968,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                 continue
             yield message, reasons[message["msgType"]]
 
-        for incident in sorted(previous_state.keys() - current.keys()):
+        for incident in sorted(previous_state.keys() - present.keys()):
             previous = previous_state[incident]
             if previous["msgType"] == "Cancel":
                 continue

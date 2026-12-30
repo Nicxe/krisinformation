@@ -210,6 +210,40 @@ def multilingual_expiries(records: list[dict]) -> dict[str, float]:
     }
 
 
+def continuing_fallbacks(
+    records: list[dict],
+    previous: dict[str, dict],
+    statuses: frozenset[str],
+    now: datetime,
+) -> dict[str, dict]:
+    """Keep only previously selected fallbacks still valid in this response."""
+    if not previous:
+        return {}
+    continuing = {}
+    for record in records:
+        if record["status"] not in statuses or record["scope"] != "Public":
+            continue
+        for incident in record["incidents"].split():
+            prior = previous.get(incident)
+            if (
+                not prior
+                or record["identifier"] != prior["identifier"]
+                or record["msgType"] != prior["msgType"]
+                or parse_time(record["sent"]) != parse_time(prior["sent"])
+            ):
+                continue
+            for block in record["info"]:
+                if block["language"] != prior["info"]["language"]:
+                    continue
+                start = block.get("effective") or block.get("onset")
+                if (not start or parse_time(start) <= now) and now < parse_time(
+                    block["expires"]
+                ):
+                    continuing[incident] = prior
+                break
+    return continuing
+
+
 def _reference_ids(message: dict) -> set[str]:
     """Read CAP sender,identifier,sent triples and legacy bare identifiers."""
     result = set()
