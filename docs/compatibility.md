@@ -50,7 +50,9 @@ the past. SR can be up to a minute ahead of Home Assistant. During that
 skew, a correction at or ahead of the local time is accepted only for
 identical CAP data already seen in the same session and still resolving to
 the same incident revisions. It never emits events or lowers the stored SR
-time. A first poll after reload has no such comparison data.
+time. It can retry failed writes for the already accepted time and revision
+without requesting the feed again. A first poll after reload has no such
+comparison data.
 
 An isolated regression of up to three seconds can trigger one confirmation
 request after three seconds. Both requests share the ten-second timeout.
