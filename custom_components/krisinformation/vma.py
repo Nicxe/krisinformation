@@ -55,10 +55,12 @@ def _validate_info(info: dict) -> None:
         "description",
     ):
         _text(info, key)
-    parse_time(info.get("expires"))
-    for key in ("effective", "onset"):
-        if info.get(key) is not None:
-            parse_time(info[key])
+    expires = parse_time(info.get("expires"))
+    if info.get("effective") is not None and parse_time(info["effective"]) > expires:
+        raise InvalidFeed("VMA validity starts after expiry")
+    # Onset describes the expected event, which can occur after this notice.
+    if info.get("onset") is not None:
+        parse_time(info["onset"])
     _optional_text(info, "headline", "instruction", "web", "contact")
     for key in ("category", "responseType"):
         value = info.get(key)

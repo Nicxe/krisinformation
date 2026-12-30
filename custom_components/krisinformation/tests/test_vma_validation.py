@@ -133,6 +133,62 @@ async def test_invalid_time_in_second_language(
     _assert_invalid(vma_feed)
 
 
+@pytest.mark.parametrize("language", ["sv-SE", "en-US"])
+async def test_inverted_validity_preserves_original_revision(
+    vma_feed: VmaFeed, cap_alert: dict, language: str
+) -> None:
+    """A bad Update cannot expire A, consume B or advance the SR clock."""
+    feed = vma_feed
+    feed.listen("krisinformation_missing_alert", "krisinformation_expired_alert")
+    await feed.start(snapshot(cap_alert))
+    history = feed.coordinator._history
+    before = deepcopy(history.records)
+    other = {**cap_alert, "identifier": "message-b", "incidents": "incident-b"}
+    update = followup(cap_alert, "Update", "revised", "2026-12-01T10:02:00Z")
+    bad = {
+        **update["info"][0],
+        "language": language,
+        "effective": "2026-12-01T10:04:00Z",
+        "expires": "2026-12-01T11:03:00+01:00",
+    }
+    if language == "sv-SE":
+        update["info"] = [bad]
+    else:
+        update["info"].append(bad)
+    await feed.poll(
+        snapshot(cap_alert, update, other, timestamp="2026-12-01T10:05:01Z")
+    )
+    _assert_invalid(feed)
+    assert history.records == before
+    assert history.source_time == datetime.fromisoformat(CAP_TIME)
+    assert (await history.store.async_load())[history._scope] == before
+    await feed.poll(snapshot(cap_alert))
+    _assert_states(feed, "1", "on")
+    assert not feed.events
+    await feed.poll(snapshot(cap_alert, other))
+    _assert_states(feed, "2", "on")
+    assert [(e.data["incident_id"], e.data["reason"]) for e in feed.events] == [
+        ("incident-b", "new")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("expires", "count", "active"),
+    [("2026-12-01T10:04:00Z", "0", "off"), ("2026-12-01T10:06:00Z", "1", "on")],
+)
+async def test_validity_uses_offsets_and_exclusive_expiry(
+    vma_feed: VmaFeed, cap_alert: dict, expires: str, count: str, active: str
+) -> None:
+    """A forecast onset can be later than an otherwise valid information period."""
+    cap_alert["info"][0].update(
+        effective="2026-12-01T11:04:00+01:00",
+        onset="2026-12-01T10:07:00Z",
+        expires=expires,
+    )
+    await vma_feed.start(snapshot(cap_alert))
+    _assert_states(vma_feed, count, active)
+
+
 async def test_snapshot_time_compares_instants_and_allows_extensions(
     vma_feed: VmaFeed, cap_alert: dict
 ) -> None:
