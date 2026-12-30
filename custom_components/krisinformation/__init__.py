@@ -2,6 +2,8 @@ import asyncio
 import inspect
 import logging
 import re
+from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -493,6 +495,14 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
+@dataclass(frozen=True, slots=True)
+class _VmaDelivery:
+    """Events for exactly one accepted coordinator result."""
+
+    result: dict[str, list[dict]]
+    events: tuple[tuple[dict, str], ...]
+
+
 class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
     def __init__(self, hass, session, config_entry, update_interval):
         super().__init__(
@@ -519,6 +529,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         # State tracking for events
         self._incident_state: Dict[str, Dict[str, Any]] = {}
         self._events_initialized = False
+        self._delivery: _VmaDelivery | None = None
         self._selected_languages: set[tuple[str, str]] = set()
         self._source_content: dict[str, tuple] | None = None
 
@@ -694,20 +705,11 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             self.health.failure("invalid_response")
             raise UpdateFailed(f"Invalid VMA response: {err}") from err
 
-        # A delivered snapshot must survive a reload even if Core cancels
-        # the scheduled refresh while the revision store is still writing.
+        # Do not yield between accepting the feed and updating HA's listeners.
         self._history.remember_time(
             timestamp, content_changed=content != self._source_content
         )
         self._source_content = content
-        writer = self.config_entry.async_create_task(
-            self.hass,
-            self._history.async_save(),
-            "Save VMA revisions",
-            eager_start=True,
-        )
-        await asyncio.shield(writer)
-        self._entry_guard.ensure_current(self)
         self.retry.success()
         self.health.success()
         if rechecked:
@@ -729,6 +731,35 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             for key, msg in selected.items()
             if not expired(msg, now)
         } == {key: msg["identifier"] for key, msg in self._incident_state.items()}
+
+    @callback
+    def async_update_listeners(self) -> None:
+        """Publish after enabled entities have written this result to HA."""
+        delivery, self._delivery = self._delivery, None
+        super().async_update_listeners()
+        if (
+            delivery is None
+            or delivery.result is not self.data
+            or not self.last_update_success
+            or not self._entry_guard.current
+        ):
+            return
+        for message, reason in delivery.events:
+            self._publish_event(message, reason)
+        # Own the write independently of the scheduled refresh. A reload
+        # drains the writer even if it cancels that refresh.
+        self.config_entry.async_create_task(
+            self.hass,
+            self._async_save_revisions(),
+            "Save VMA revisions",
+            eager_start=True,
+        )
+
+    async def _async_save_revisions(self) -> None:
+        """Finish an accepted write without claiming success for new settings."""
+        await self._history.async_save()
+        if not self._entry_guard.current:
+            self.last_update_success = False
 
     def _normalize_data(
         self, raw: Dict[str, Any], language: str
@@ -837,8 +868,12 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                 "Cancel",
             }:
                 updates.append(message)
-        self._emit_events(current, expired_ids, now, repeated_cancels)
-        return {"alerts": active, "messages": updates}
+        result = {"alerts": active, "messages": updates}
+        self._delivery = _VmaDelivery(
+            result,
+            tuple(self._snapshot_events(current, expired_ids, now, repeated_cancels)),
+        )
+        return result
 
     @callback
     def _publish_event(self, message: dict, reason: str) -> None:
@@ -856,13 +891,13 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             },
         )
 
-    def _emit_events(
+    def _snapshot_events(
         self,
         current: dict[str, dict],
         expired_ids: set[str],
         now: datetime,
         repeated_cancels: set[str],
-    ) -> None:
+    ) -> Iterator[tuple[dict, str]]:
         """Compare complete snapshots. Reserve canceled for explicit CAP Cancel."""
         previous_state = self._incident_state
         self._incident_state = current
@@ -893,9 +928,9 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                     message["msgType"] != "Cancel"
                     and (incident, message["identifier"]) in arrived
                 ):
-                    self._publish_event(message, "translated")
+                    yield message, "translated"
                 continue
-            self._publish_event(message, reasons[message["msgType"]])
+            yield message, reasons[message["msgType"]]
 
         for incident in sorted(previous_state.keys() - current.keys()):
             previous = previous_state[incident]
@@ -906,4 +941,4 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                 if incident in expired_ids or expired(previous, now)
                 else "missing"
             )
-            self._publish_event(previous, reason)
+            yield previous, reason
