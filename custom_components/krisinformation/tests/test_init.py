@@ -755,8 +755,11 @@ class TestEvents:
         events = []
         hass.bus.async_listen("krisinformation_new_alert", events.append)
 
-        coordinator._process_snapshot([])
-        coordinator._process_snapshot(normalized)
+        coordinator.async_set_updated_data(coordinator._process_snapshot([]))
+        result = coordinator._process_snapshot(normalized)
+        assert not events
+        coordinator.async_set_updated_data(result)
+        coordinator.async_update_listeners()
         await hass.async_block_till_done()
 
         assert [event.data["identifier"] for event in events] == ["alert-001"]
@@ -784,9 +787,8 @@ class TestEvents:
         hass.bus.async_listen("krisinformation_updated_alert", updated_events.append)
         hass.bus.async_listen("krisinformation_canceled_alert", canceled_events.append)
 
-        coordinator._process_snapshot(initial)
-        coordinator._process_snapshot([lifecycle[0]])
-        coordinator._process_snapshot([canceled])
+        for messages in (initial, [lifecycle[0]], [canceled]):
+            coordinator.async_set_updated_data(coordinator._process_snapshot(messages))
         await hass.async_block_till_done()
 
         assert [event.data["identifier"] for event in updated_events] == [

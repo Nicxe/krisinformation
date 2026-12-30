@@ -55,6 +55,7 @@ async def test_edit_during_revision_save_cannot_replay_new(
     ):
         await feed.poll(snapshot(cap_alert))
         schedule.assert_called_once_with(entry.entry_id)
+    assert not feed.coordinator.last_update_success
     assert [event.data["reason"] for event in feed.events] == ["new"]
     await _reload(feed, snapshot(timestamp="2026-12-01T10:04:59Z"))
     assert entry.state is ConfigEntryState.SETUP_RETRY

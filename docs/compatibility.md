@@ -133,6 +133,10 @@ Nullable fields keep their keys.
   `icon` and boolean `right_aligned_icon`.
 
 The first successful VMA snapshot after setup or reload is silent.
+On the next successful updates, enabled VMA entities write their state
+before the integration sends the corresponding events. A cancellation
+can leave the binary sensor on if other incidents remain active. Severity
+filters affect the sensor, while events cover the selected area.
 Only CAP Cancel triggers `canceled_alert`. Missing and expired events
 carry the previous message with `confirmed: false`. Translations have a
 separate event. A transition through unavailable must not trigger a
