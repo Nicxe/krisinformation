@@ -11,7 +11,7 @@
     "semantic-release": "^26.0.2"
   },
   "overrides": {
-    "cross-spawn": "^7.0.6",
+    "cross-spawn": "^7.1.0",
     "brace-expansion": "^2.0.2",
     "undici": ">=7.24.0",
     "picomatch": ">=4.0.4"
