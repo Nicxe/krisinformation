@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { combinedConfig, mountCard, sampleHass, withCardBrowser } from './helpers.mjs';
 
-const modern = {
+const savedModern = {
   action: 'perform-action',
   perform_action: 'light.turn_on',
   data: { brightness_pct: 25 },
   target: { entity_id: ['light.hall', 'light.desk'] },
 };
+const modern = { ...savedModern, confirmation: false };
 const legacy = {
   action: 'call-service',
   service: 'light.turn_off',
@@ -66,7 +67,7 @@ await withCardBrowser(async (page) => {
 
   // Older dashboard editors saved an empty target even for services without one.
   const message = { message: 'Test' };
-  const update = { action: 'perform-action', perform_action: 'homeassistant.update_entity' };
+  const update = { action: 'perform-action', perform_action: 'homeassistant.update_entity', confirmation: false };
   const entity = { entity_id: combinedConfig.entity };
   for (const [action, expected] of [
     [{ action: 'call-service', service: 'persistent_notification.create', service_data: message, target: {} },
@@ -101,6 +102,35 @@ await withCardBrowser(async (page) => {
   assert.equal(dialogs[2]?.[0], 'confirm');
   assert.ok(dialogs[2][1].trim());
   assert.deepEqual(await calls(), [turnOff]);
+
+  for (const [action, expected] of [
+    [savedModern, turnOn],
+    [{ action:'perform-action', perform_action:'homeassistant.update_entity', data:entity },
+      ['homeassistant', 'update_entity', entity, undefined]],
+  ]) {
+    const count = dialogs.length;
+    await mount({tap_action:action});
+    accept = false;
+    await tap();
+    assert.deepEqual(await calls(), []);
+    assert.equal(dialogs.length, count + 1);
+    assert.ok(dialogs.at(-1)[1].includes(action.perform_action));
+    accept = true;
+    await tap();
+    assert.equal(dialogs.length, count + 2);
+    assert.deepEqual(await calls(), [expected]);
+  }
+  const beforeExemption = dialogs.length;
+  const exempt = await mount({tap_action: {...savedModern, confirmation:{exemptions:[{user:'operator'}]}}});
+  await exempt.evaluate((card) => {card.hass = {...card.hass, user:{id:'operator'}};});
+  await tap();
+  assert.equal(dialogs.length, beforeExemption);
+  assert.deepEqual(await calls(), [turnOn]);
+  accept = false;
+  await exempt.evaluate((card) => {card.hass = {...card.hass, user:{id:'other'}};});
+  await tap();
+  assert.equal(dialogs.length, beforeExemption + 1);
+  assert.deepEqual(await calls(), [turnOn]);
 
   for (const invalid of [
     { ...modern, action: 'unsupported' },
@@ -285,12 +315,32 @@ await withCardBrowser(async (page) => {
     assert.deepEqual(await moreInfo(), []);
   }
 
-  await mount({ ...distinct, double_tap_action: {} });
-  await secondPress(190);
-  await page.clock.runFor(100);
-  await page.mouse.up();
+  for (const [setting, services, info] of [
+    [{}, [turnOff], []],
+    [{double_tap_action:{}}, [], [combinedConfig.entity]],
+    [{double_tap_action:{action:'more-info'}}, [], [combinedConfig.entity]],
+    [{double_tap_action:{action:'none'}}, [], []],
+    [{double_tap_action:modern}, [turnOn], []],
+  ]) {
+    const count = dialogs.length;
+    await mount({tap_action:legacy, ...setting});
+    await secondPress(190);
+    await page.clock.runFor(100);
+    await page.mouse.up();
+    await settle();
+    assert.deepEqual(await calls(), services);
+    assert.deepEqual(await moreInfo(), info);
+    assert.equal(dialogs.length, count);
+  }
+  await mount({ tap_action: legacy, double_tap_action: savedModern });
+  accept = false;
+  await vma.dblclick();
   await settle();
-  assert.deepEqual(await calls(), [turnOn], 'an unset double tap falls back to one tap');
+  assert.deepEqual(await calls(), [], 'declining a double action does not fall back to tap');
+  accept = true;
+  await vma.dblclick();
+  await settle();
+  assert.deepEqual(await calls(), [turnOn]);
 
   await mount(distinct);
   await secondPress(190);

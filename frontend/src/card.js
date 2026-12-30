@@ -506,7 +506,7 @@ export class KrisinformationAlertCard extends LitElement {
       !Array.isArray(action) && !Object.keys(action).length);
     // Older versions of the editor saved {} for unset actions.
     if (empty && kind === 'hold') return;
-    if (empty && kind === 'double_tap') return this._activate('tap', item);
+    if (action === undefined && kind === 'double_tap') return this._activate('tap', item);
     this._actionError = null;
     try {
       await performAction(this, empty ? { action: 'more-info' } : action,

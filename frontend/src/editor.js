@@ -1,4 +1,5 @@
 import { LitElement, html, css } from 'lit';
+import { targetedAction } from './actions.js';
 import { migrateConfig } from './config.js';
 import { wrongFields } from './status.js';
 
@@ -42,6 +43,7 @@ const editorText = {
   tap_action: ['Tap action', 'Åtgärd vid tryck'],
   double_tap_action: ['Double tap action', 'Åtgärd vid dubbeltryck'],
   hold_action: ['Hold action', 'Åtgärd vid långt tryck'],
+  confirm_target: ['Ask before running', 'Fråga före körning'],
   sent: ['Sent / updated', 'Skickat / uppdaterat'],
   text: ['Text', 'Text'],
   divider: ['Details', 'Detaljer'],
@@ -74,6 +76,14 @@ export class KrisinformationAlertCardEditor extends LitElement {
 
   static styles = css`
     .container { padding: 8px 0 0 0; }
+    .confirm-target {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 44px;
+      overflow-wrap: anywhere;
+    }
     .meta-fields { margin: 16px 0; }
     .meta-fields h3 { margin: 0; font-size: 1rem; }
     [role=alert] { color: var(--error-color, currentColor); overflow-wrap: anywhere; }
@@ -159,7 +169,8 @@ export class KrisinformationAlertCardEditor extends LitElement {
       } } },
       { name: 'collapse_details', selector: { boolean: {} } },
     ];
-    const schemaActions = ['tap_action', 'double_tap_action', 'hold_action']
+    const actionNames = ['tap_action', 'double_tap_action', 'hold_action'];
+    const schemaActions = actionNames
       .map((name) => ({ name, selector: { ui_action: {
         actions: ['none', 'more-info', 'navigate', 'url', 'perform-action'],
       } } }));
@@ -189,10 +200,12 @@ export class KrisinformationAlertCardEditor extends LitElement {
       show_severity: this._config.show_severity !== undefined ? this._config.show_severity : true,
       show_sent: this._config.show_sent !== undefined ? this._config.show_sent : true,
       show_details: this._config.show_details !== undefined ? this._config.show_details : true,
-      tap_action: this._config.tap_action || {},
-      double_tap_action: this._config.double_tap_action || {},
-      hold_action: this._config.hold_action || {},
     };
+    // Keep an omitted action distinct from a saved empty object. Only the
+    // action form receives action values, without filling in missing keys.
+    const actions = Object.fromEntries(actionNames
+      .filter((name) => Object.hasOwn(this._config, name))
+      .map((name) => [name, this._config[name]]));
 
     const filledOrder = this._metaOrder();
     const wrong = wrongFields(this.hass, this._config);
@@ -235,13 +248,34 @@ export class KrisinformationAlertCardEditor extends LitElement {
         </div>
         <ha-form
           .hass=${this.hass}
-          .data=${data}
+          .data=${actions}
           .schema=${schemaActions}
           .computeLabel=${this._computeLabel}
           @value-changed=${this._valueChanged}
         ></ha-form>
+        ${actionNames.map((name) => {
+          const action = actions[name];
+          if (!targetedAction(action) ||
+              (action.confirmation !== undefined && typeof action.confirmation !== 'boolean')) return null;
+          const label = `${this._text('confirm_target')} · ${this._text(name)}`;
+          return html`<div class="confirm-target">
+            <span>${label}</span>
+            <ha-switch data-confirm-action=${name} aria-label=${label}
+              .checked=${action.confirmation !== false}
+              @change=${(event) => this._setConfirmation(name, event.currentTarget.checked)}
+            ></ha-switch>
+          </div>`;
+        })}
       </div>
     `;
+  }
+
+  _setConfirmation(name, checked) {
+    const action = this._config[name];
+    if (!targetedAction(action) || typeof checked !== 'boolean' ||
+        (action.confirmation !== undefined && typeof action.confirmation !== 'boolean')) return;
+    this._config = { ...this._config, [name]: { ...action, confirmation: checked } };
+    this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: this._config } }));
   }
 
   _valueChanged = (ev) => {
