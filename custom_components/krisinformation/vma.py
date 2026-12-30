@@ -197,6 +197,17 @@ def validate_feed(payload: Any, now: datetime) -> tuple[datetime, list[dict]]:
     return min(timestamp, now), records
 
 
+def multilingual_expiries(records: list[dict]) -> dict[str, float]:
+    """Keep the longest validated expiry separate from the displayed language."""
+    return {
+        record["identifier"]: max(
+            parse_time(block["expires"]).timestamp() for block in record["info"]
+        )
+        for record in records
+        if record["msgType"] in {"Alert", "Update"} and len(record["info"]) > 1
+    }
+
+
 def _reference_ids(message: dict) -> set[str]:
     """Read CAP sender,identifier,sent triples and legacy bare identifiers."""
     result = set()
@@ -212,12 +223,20 @@ def resolve_incidents(
     now: datetime,
     history: dict[str, dict],
     repeated_cancels: set[str],
+    *,
+    retention: dict[str, float] | None = None,
 ) -> dict[str, dict]:
     """Select one effective revision per incident before checking expiry.
 
     A single CAP revision can cover several incidents. A later message can
     update just one of them. A reference never widens the stated incident list.
     """
+
+    def retention_expiry(message: dict) -> float:
+        if retention and message["identifier"] in retention:
+            return retention[message["identifier"]]
+        return parse_time(message["info"]["expires"]).timestamp()
+
     revisions: dict[str, list[dict]] = {}
     deferred: list[dict] = []
     for message in messages:
@@ -257,11 +276,7 @@ def resolve_incidents(
         identifier = latest["identifier"]
         kind = latest["msgType"]
         until = max(
-            (
-                parse_time(m["info"]["expires"]).timestamp()
-                for m in candidates
-                if m["msgType"] != "Cancel"
-            ),
+            (retention_expiry(m) for m in candidates if m["msgType"] != "Cancel"),
             default=0,
         )
         prior = next_history.get(incident)
@@ -320,7 +335,7 @@ def resolve_incidents(
     # Never select a future message or let it displace a current revision.
     for message in deferred:
         sent = parse_time(message["sent"]).timestamp()
-        until = parse_time(message["info"]["expires"]).timestamp()
+        until = retention_expiry(message)
         for incident in set(message["incidents"].split()):
             prior = next_history.get(incident)
             if prior and sent <= prior["sent"] and until > prior["until"]:

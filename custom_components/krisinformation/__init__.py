@@ -95,6 +95,7 @@ from .runtime_data import EntryGuard, KrisinformationRuntimeData
 from .vma import (
     InvalidFeed,
     expired,
+    multilingual_expiries,
     resolve_incidents,
     snapshot_content,
     validate_feed,
@@ -616,7 +617,9 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                 )
                 raise UpdateFailed("VMA snapshot predates the last successful one")
             normalized = self._normalize_data({"alerts": records}, self._get_language())
-            result = self._process_snapshot(normalized)
+            result = self._process_snapshot(
+                normalized, retention=multilingual_expiries(records)
+            )
         except InvalidFeed as err:
             self.health.failure("invalid_response")
             raise UpdateFailed(f"Invalid VMA response: {err}") from err
@@ -707,13 +710,20 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             or SEVERITY_ORDER.index(severity) >= SEVERITY_ORDER.index(minimum)
         )
 
-    def _process_snapshot(self, messages: list[dict]) -> dict[str, list[dict]]:
+    def _process_snapshot(
+        self, messages: list[dict], *, retention: dict[str, float] | None = None
+    ) -> dict[str, list[dict]]:
         """Use the same revisions for states and events, before display filters."""
         filters = self._get_filters()
         now = dt_util.utcnow()
         repeated_cancels: set[str] = set()
         current = resolve_incidents(
-            messages, filters["statuses"], now, self._history.records, repeated_cancels
+            messages,
+            filters["statuses"],
+            now,
+            self._history.records,
+            repeated_cancels,
+            retention=retention,
         )
         expired_ids = {key for key, message in current.items() if expired(message, now)}
         for key in expired_ids:
