@@ -79,6 +79,9 @@ class RevisionHistory:
             hass, 1, f"{DOMAIN}.{entry_id}.vma_revisions", atomic_writes=True
         )
         self._scope = hashlib.sha256(f"{environment}:{area}".encode()).hexdigest()
+        # Older readers preserve unknown scopes. Keep deferred lifetimes out
+        # of the active revision index, using the same validated row format.
+        self._deferred_scope = f"deferred:{self._scope}"
         # A separate store keeps the original revision format readable on downgrade.
         self._time_store = Store(
             hass, 1, f"{DOMAIN}.{entry_id}.vma_source_times", atomic_writes=True
@@ -96,6 +99,7 @@ class RevisionHistory:
         self._cancel_time: CALLBACK_TYPE | None = None
         self._cancel_final: CALLBACK_TYPE | None = None
         self.records: dict[str, dict] = {}
+        self.deferred: dict[str, dict] = {}
         self._saved: dict[str, dict] = {}
         self._lock = self._entry.revisions_lock
         self._writable = False
@@ -170,11 +174,16 @@ class RevisionHistory:
                 _LOGGER.warning("Cannot read VMA revision history, using memory only")
             self._entry.revision_error = True
         self.records = dict(self._entry.revisions.get(self._scope, {}))
+        self.deferred = dict(self._entry.revisions.get(self._deferred_scope, {}))
 
     async def async_save(self) -> None:
         """Retain the latest accepted boundaries even when disk is unavailable."""
         now = dt_util.utcnow().timestamp()
-        groups = {**self._entry.revisions, self._scope: self.records.copy()}
+        groups = {
+            **self._entry.revisions,
+            self._scope: self.records.copy(),
+            self._deferred_scope: self.deferred.copy(),
+        }
         for key, group in list(groups.items()):
             active = {k: v for k, v in group.items() if v["until"] > now}
             if active:

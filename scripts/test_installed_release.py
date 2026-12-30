@@ -146,8 +146,18 @@ async def _check_recovered_boundary(hass: HomeAssistant) -> None:
         "until": sent + 86400,
         "expires": None,
     }
+    pending = {
+        **canceled,
+        "kind": "Alert",
+        "id": "future",
+        "replaced": [],
+        "expires": sent + 2 * 86400,
+        "until": sent + 2 * 86400,
+    }
+    key = f"other {sent}"
     if PHASE == "upgrade":
-        assert not history.records
+        assert not history.records and not history.deferred
+        history.deferred[key] = pending
         history.records["incident"] = canceled
         with patch.object(history.store, "async_save", return_value=None):
             await history.async_save()
@@ -157,6 +167,7 @@ async def _check_recovered_boundary(hass: HomeAssistant) -> None:
         await history.async_close()
     else:
         assert history.records == {"incident": canceled}
+        assert history.deferred == {key: pending}
         await history.async_remove()
 
 

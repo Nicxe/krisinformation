@@ -729,6 +729,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             now,
             self._history.records.copy(),
             set(),
+            future=self._history.deferred.copy(),
             previous=self._incident_state if self._events_initialized else None,
             retention=multilingual_expiries(records),
         )
@@ -856,6 +857,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             now,
             self._history.records,
             repeated_cancels,
+            future=self._history.deferred,
             previous=self._incident_state if self._events_initialized else None,
             retention=retention,
         )
