@@ -533,13 +533,14 @@ async def test_unreadable_source_time_preserved(
 
 
 @pytest.mark.parametrize("reload_entry", [False, True])
+@pytest.mark.parametrize("start_field", ["effective", "onset"])
 async def test_canceled_future_alert_stays_closed(
-    vma_feed: VmaFeed, cap_alert: dict, freezer, reload_entry: bool
+    vma_feed: VmaFeed, cap_alert: dict, freezer, reload_entry: bool, start_field: str
 ) -> None:
     """A later start cannot undo a cancellation after the default retention."""
     feed = vma_feed
     info = cap_alert["info"][0]
-    info["effective"] = "2026-12-02T11:00:00Z"
+    info[start_field] = "2026-12-02T11:00:00Z"
     info["expires"] = "2026-12-03T11:00:00Z"
     cancel = followup(cap_alert, "Cancel", "closed", "2026-12-01T10:01:00Z")
     await feed.start(snapshot(cancel))

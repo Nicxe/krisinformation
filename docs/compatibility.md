@@ -58,7 +58,9 @@ the entry discards its clocks. No CAP text or event baseline is restored.
 Revision boundaries are scoped by entry, environment and area. They survive
 reloads when storage works, normally for at least 24 hours and through
 the latest known expiry. If a superseded alert first appears while its
-boundary still exists, its later expiry also extends that boundary. Repeated
+boundary still exists, its later expiry also extends that boundary. This
+includes revisions that have not started yet. The integration uses
+`effective` for the start and falls back to `onset` only if needed. Repeated
 older messages do not restart the 24-hour window. Stored revisions never
 restore an active state by themselves.
 
