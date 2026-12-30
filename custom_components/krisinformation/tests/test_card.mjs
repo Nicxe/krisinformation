@@ -208,6 +208,18 @@ assert.equal(asked, 2);
 assert.equal(scriptCalls.length, 1);
 delete window.confirm;
 
+// Core splits and trims scalar legacy entity IDs, but never trims array entries.
+const legacyActionCard = new Card();
+const legacyCalls = [];
+legacyActionCard.hass = { ...card.hass, callService: async (...args) => { legacyCalls.push(args); } };
+for (const entity_id of [' Light.Hall ', 'Light.Hall, LIGHT.Desk', Object.freeze(['Light.Hall', 'LIGHT.Desk'])]) {
+  const service_data = Object.freeze({ entity_id });
+  const tap_action = Object.freeze({ action: 'call-service', service: 'light.turn_on', service_data });
+  legacyActionCard.setConfig({ entity: 'sensor.vma', tap_action });
+  await legacyActionCard._activate('tap', legacyActionCard._visibleAlerts()[0]);
+  assert.deepEqual(legacyCalls.pop(), ['light', 'turn_on', service_data, undefined]);
+}
+
 const priorityEditor = new Editor();
 priorityEditor.hass = card.hass;
 const savedOrder = Object.freeze({

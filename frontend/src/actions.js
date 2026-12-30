@@ -13,17 +13,19 @@ function requireValid(value) {
 function validateTarget(target, legacyData = false) {
   requireValid(record(target) && Object.keys(target).length > 0);
   for (const [key, value] of Object.entries(target)) {
-    // Core splits a legacy scalar only. Validate without rewriting the
-    // payload, dropping an invalid destination or broadening a partial list.
-    const commaList = legacyData && key === 'entity_id' && typeof value === 'string' && value.includes(',');
-    const ids = commaList ? value.split(',').map((part) => part.trim())
+    // Core splits and trims scalar legacy IDs, but only lowercases list
+    // entries. Check every ID without modifying the saved or sent payload.
+    const legacyEntity = legacyData && key === 'entity_id';
+    const ids = legacyEntity && typeof value === 'string'
+      ? value.split(',').map((part) => part.trim())
       : Array.isArray(value) ? value : [value];
     if (key === 'entity_id' && value === 'all') {
       requireValid(Object.keys(target).length === 1);
       continue;
     }
     requireValid(targetKeys.includes(key) && ids.length && ids.every((id) =>
-      nonempty(id) && id === id.trim() && (key !== 'entity_id' || entityId.test(id))
+      nonempty(id) && id === id.trim() &&
+      (key !== 'entity_id' || entityId.test(legacyEntity ? id.toLowerCase() : id))
     ));
   }
 }

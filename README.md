@@ -196,6 +196,8 @@ For service actions use `perform-action`, `perform_action`, `data` and `target`.
 
 Legacy `call-service` supports a list or a comma-separated string such as
 `light.hall, light.desk` in `service_data.entity_id`. Each ID must be valid.
+Home Assistant accepts mixed case in both formats. Only a string can
+have spaces around the IDs. The card sends the original values.
 Leave out `target` when the IDs are in the service data. Empty entries,
 mixing `all` with individual IDs and unsupported `target.exclude` settings
 block the entire action.

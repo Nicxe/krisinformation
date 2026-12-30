@@ -69,11 +69,15 @@ await withCardBrowser(async (page) => {
   const legacyList = (entity_id) => ({
     action: 'call-service', service: 'light.turn_on', service_data: { entity_id, transition: 3 },
   });
-  for (const ids of ['light.fake, light.desk', 'light.fake,light.desk', ['light.fake', 'light.desk']]) {
+  for (const ids of [
+    'light.fake, light.desk', 'light.fake,light.desk', ['light.fake', 'light.desk'],
+    ' light.fake ', 'Light.Fake', 'Light.Fake, light.Desk', ['Light.Fake', 'LIGHT.desk'],
+  ]) {
     const action = legacyList(ids);
-    await mount({ tap_action: action, double_tap_action: {} });
+    const saved = await mount({ tap_action: action, double_tap_action: {} });
     await tap();
     assert.deepEqual(await calls(), [['light', 'turn_on', action.service_data, undefined]]);
+    assert.deepEqual(await saved.evaluate((card) => card.config.tap_action), action);
     await vma.dblclick();
     await settle();
     assert.equal((await calls()).length, 1);
@@ -83,7 +87,11 @@ await withCardBrowser(async (page) => {
   for (const invalid of [
     ...[',light.fake', 'light.fake,', 'light.fake, ,light.desk', 'light.fake, nope',
       'light.fake,light._desk', 'light.fake,light.desk__1', 'all,light.fake', 'light.fake,all',
+      'Light.Fake, ', 'ALL,light.fake', [' Light.Fake '], ['Light.Fake', 12],
       ['all', 'light.fake'], ['light.fake,light.desk'], []].map(legacyList),
+    { ...modern, target: { entity_id: ' Light.Fake ' } },
+    { ...modern, target: { entity_id: 'Light.Fake' } },
+    { action: 'perform-action', perform_action: 'light.turn_on', confirmation: false, data: { entity_id: 'Light.Fake' } },
     { ...savedList, target: { entity_id: 'light.other' } },
     { ...savedList, target: {} },
     { ...legacy, target: { entity_id: 'all', area_id: 'hall' } },
