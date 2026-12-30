@@ -867,6 +867,11 @@ function selectingText(node) {
 	const selection = node.getRootNode().getSelection?.() ?? window.getSelection();
 	return selection && !selection.isCollapsed && (node.contains(selection.anchorNode) || node.contains(selection.focusNode));
 }
+function current({ node, identity }) {
+	if (!node.isConnected) return false;
+	const next = node.rowIdentity();
+	return identity.connection === next.connection && identity.anonymous === next.anonymous && identity.key === next.key;
+}
 var RowGestures = class {
 	#active = /* @__PURE__ */ new Map();
 	#pending = /* @__PURE__ */ new Map();
@@ -882,11 +887,14 @@ var RowGestures = class {
 			identity: node.rowIdentity()
 		};
 	}
-	checkSpace() {
+	checkRows() {
 		const press = this.#space;
-		if (!press) return;
-		const { node, identity } = press;
-		if (!node.isConnected || node.getRootNode().activeElement !== node || node.rowIdentity() !== identity) this.#space = void 0;
+		if (press && (press.node.getRootNode().activeElement !== press.node || !current(press))) this.#space = void 0;
+		for (const [id, active] of this.#active) if (!current(active)) this.#active.delete(id);
+		for (const [node, pending] of this.#pending) if (!current(pending)) {
+			clearTimeout(pending.timer);
+			this.#pending.delete(node);
+		}
 	}
 	blur(event) {
 		if (this.#space?.node === event.currentTarget) this.#space = void 0;
@@ -894,25 +902,26 @@ var RowGestures = class {
 	keyUp(event, fire) {
 		if (event.key !== " ") return;
 		event.preventDefault();
-		this.checkSpace();
+		this.checkRows();
 		const press = this.#space;
 		this.#space = void 0;
 		if (press?.node === event.currentTarget) fire("tap");
 	}
-	start(event, key) {
+	start(event) {
 		if (event.button !== 0 || event.isPrimary === false) return;
 		const node = event.currentTarget;
+		const identity = node.rowIdentity();
 		const time = performance.now();
 		const pending = this.#pending.get(node);
-		const double = pending?.key === key && time < pending.deadline;
+		const double = pending && current(pending) && time < pending.deadline;
 		if (pending) {
 			clearTimeout(pending.timer);
 			this.#pending.delete(node);
-			if (!double && pending.key === key) pending.tap();
+			if (!double) pending.tap();
 		}
 		this.#active.set(event.pointerId, {
 			node,
-			key,
+			identity,
 			time,
 			double,
 			x: event.clientX,
@@ -928,12 +937,12 @@ var RowGestures = class {
 		const distance = Math.hypot(event.clientX - press.x, event.clientY - press.y);
 		if (distance > 10 || distance > 1 && selectingText(press.node)) this.cancel(event);
 	}
-	finish(event, key, fire) {
+	finish(event, fire) {
 		this.move(event);
 		const press = this.#active.get(event.pointerId);
 		this.cancel(event);
 		const node = event.currentTarget;
-		if (event.button !== 0 || !press || press.node !== node || press.key !== key) return;
+		if (event.button !== 0 || !press || press.node !== node || !current(press)) return;
 		if (performance.now() - press.time >= 500) {
 			if (selectingText(node)) return;
 			fire("hold");
@@ -941,14 +950,15 @@ var RowGestures = class {
 		else {
 			const deadline = performance.now() + 250;
 			const tap = () => {
-				if (node.isConnected && node.dataset.row === key) fire("tap");
+				if (current(press)) fire("tap");
 			};
 			const timer = setTimeout(() => {
 				this.#pending.delete(node);
 				tap();
 			}, 250);
 			this.#pending.set(node, {
-				key,
+				node,
+				identity: press.identity,
 				timer,
 				deadline,
 				tap
@@ -1098,6 +1108,7 @@ var HealthReader = class {
 			this.#lost = connection;
 			token.offline = true;
 			this.#remember(card.config, card.hass);
+			card._gestures.clear();
 			cancel();
 			card._health = {};
 		};
@@ -1494,7 +1505,7 @@ var KrisinformationAlertCard = class extends i {
 		this._reader.update(this, changed.get("hass"));
 	}
 	updated() {
-		this._gestures.checkSpace();
+		this._gestures.checkRows();
 	}
 	setConfig(config) {
 		const emptyStub = [
@@ -1759,6 +1770,7 @@ var KrisinformationAlertCard = class extends i {
 		const t = this._t.bind(this);
 		const sevClass = this._severityClass(item);
 		const key = this._alertKey(item, idx);
+		const rowIdentity = () => this._rowIdentity(item);
 		const expanded = !!this._expanded[key];
 		const showIcon = this.config.show_icon !== false;
 		const sevBgClass = this.config?.severity_background ? "bg-severity" : "";
@@ -1812,8 +1824,9 @@ var KrisinformationAlertCard = class extends i {
       <div
         class="alert ${sevClass} source-${sourceType} ${sevBgClass} ${isCompact ? "compact" : ""}"
         data-row=${key}
+        .rowIdentity=${rowIdentity}
         @pointerdown=${(e) => {
-			if (!separateControl(e)) this._gestures.start(e, key);
+			if (!separateControl(e)) this._gestures.start(e);
 		}}
         @pointermove=${(e) => this._gestures.move(e)}
         @pointercancel=${(e) => this._gestures.cancel(e)}
@@ -1821,12 +1834,12 @@ var KrisinformationAlertCard = class extends i {
         @lostpointercapture=${(e) => this._gestures.cancel(e)}
         @pointerup=${(e) => {
 			if (separateControl(e)) this._gestures.cancel(e);
-			else this._gestures.finish(e, key, (kind) => this._activate(kind, item));
+			else this._gestures.finish(e, (kind) => this._activate(kind, item));
 		}}
       >
         <button type="button" class="row-action"
           aria-label=${headline || description || t(sourceType)}
-          .rowIdentity=${() => this._keyboardIdentity(item)}
+          .rowIdentity=${rowIdentity}
           @keydown=${(e) => this._gestures.keyDown(e)}
           @keyup=${(e) => this._gestures.keyUp(e, (kind) => this._activate(kind, item))}
           @blur=${(e) => this._gestures.blur(e)}
@@ -1891,15 +1904,21 @@ var KrisinformationAlertCard = class extends i {
 			if (this.config === config) this._actionError = this._t("action_failed");
 		}
 	}
-	_keyboardIdentity(item) {
-		if (!item.identifier) return item;
-		return JSON.stringify([
-			item,
-			this._environment(item.source_type, item),
-			this._activeSource,
-			this.hass?.user?.id,
-			this.config.tap_action
-		]);
+	_rowIdentity(item) {
+		return {
+			connection: this.hass?.connection,
+			anonymous: item.identifier ? void 0 : item,
+			key: JSON.stringify([
+				item,
+				this._environment(item.source_type, item),
+				this._activeSource,
+				this.hass?.user?.id,
+				this.hass?.connected,
+				this.config.tap_action,
+				this.config.hold_action,
+				this.config.double_tap_action
+			])
+		};
 	}
 	_alertKey(item, idx) {
 		return JSON.stringify([

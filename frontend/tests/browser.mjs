@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { combinedConfig, mountCard, sampleHass, tag, withCardBrowser } from './helpers.mjs';
+import { checkGestures } from './gestures.mjs';
 
 await withCardBrowser(async (page, importBundle) => {
   const registrations = () => page.evaluate((name) => ({
@@ -201,4 +202,5 @@ await withCardBrowser(async (page, importBundle) => {
   }
 });
 
+await withCardBrowser(checkGestures);
 console.log('Offline Chromium card and editor checks passed');

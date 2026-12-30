@@ -36,8 +36,8 @@ export class KrisinformationAlertCard extends LitElement {
   }
 
   updated() {
-    // Check intermediate renders too, in case rows move back before keyup.
-    this._gestures.checkSpace();
+    // A row can change and return before release or a pending single tap.
+    this._gestures.checkRows();
   }
 
   setConfig(config) {
@@ -357,6 +357,7 @@ export class KrisinformationAlertCard extends LitElement {
     const t = this._t.bind(this);
     const sevClass = this._severityClass(item);
     const key = this._alertKey(item, idx);
+    const rowIdentity = () => this._rowIdentity(item);
     const expanded = !!this._expanded[key];
     const showIcon = this.config.show_icon !== false;
     const sevBgClass = this.config?.severity_background ? 'bg-severity' : '';
@@ -431,19 +432,20 @@ export class KrisinformationAlertCard extends LitElement {
       <div
         class="alert ${sevClass} source-${sourceType} ${sevBgClass} ${isCompact ? 'compact' : ''}"
         data-row=${key}
-        @pointerdown=${(e) => { if (!separateControl(e)) this._gestures.start(e, key); }}
+        .rowIdentity=${rowIdentity}
+        @pointerdown=${(e) => { if (!separateControl(e)) this._gestures.start(e); }}
         @pointermove=${(e) => this._gestures.move(e)}
         @pointercancel=${(e) => this._gestures.cancel(e)}
         @pointerleave=${(e) => this._gestures.cancel(e)}
         @lostpointercapture=${(e) => this._gestures.cancel(e)}
         @pointerup=${(e) => {
           if (separateControl(e)) this._gestures.cancel(e);
-          else this._gestures.finish(e, key, (kind) => this._activate(kind, item));
+          else this._gestures.finish(e, (kind) => this._activate(kind, item));
         }}
       >
         <button type="button" class="row-action"
           aria-label=${headline || description || t(sourceType)}
-          .rowIdentity=${() => this._keyboardIdentity(item)}
+          .rowIdentity=${rowIdentity}
           @keydown=${(e) => this._gestures.keyDown(e)}
           @keyup=${(e) => this._gestures.keyUp(e, (kind) => this._activate(kind, item))}
           @blur=${(e) => this._gestures.blur(e)}
@@ -513,12 +515,16 @@ export class KrisinformationAlertCard extends LitElement {
     }
   }
 
-  _keyboardIdentity(item) {
-    // Compare the full normalized row only during Space, including edits
-    // under the same ID. An unidentified row is valid for one render only.
-    if (!item.identifier) return item;
-    return JSON.stringify([item, this._environment(item.source_type, item),
-      this._activeSource, this.hass?.user?.id, this.config.tap_action]);
+  _rowIdentity(item) {
+    // Only snapshot the row during a gesture. An unidentified row is valid
+    // for a single render, even when two rows have identical text.
+    return {
+      connection: this.hass?.connection,
+      anonymous: item.identifier ? undefined : item,
+      key: JSON.stringify([item, this._environment(item.source_type, item),
+        this._activeSource, this.hass?.user?.id, this.hass?.connected,
+        this.config.tap_action, this.config.hold_action, this.config.double_tap_action]),
+    };
   }
 
   _alertKey(item, idx) {

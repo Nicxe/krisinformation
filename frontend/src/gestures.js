@@ -4,6 +4,13 @@ function selectingText(node) {
     (node.contains(selection.anchorNode) || node.contains(selection.focusNode));
 }
 
+function current({ node, identity }) {
+  if (!node.isConnected) return false;
+  const next = node.rowIdentity();
+  return identity.connection === next.connection &&
+    identity.anonymous === next.anonymous && identity.key === next.key;
+}
+
 // Pointer state belongs to one row and one pointer. Native button clicks with
 // zero detail cover keyboard and assistive activation without replaying taps.
 export class RowGestures {
@@ -22,12 +29,20 @@ export class RowGestures {
     this.#space = { node, identity: node.rowIdentity() };
   }
 
-  checkSpace() {
+  checkRows() {
     const press = this.#space;
-    if (!press) return;
-    const { node, identity } = press;
-    if (!node.isConnected || node.getRootNode().activeElement !== node ||
-        node.rowIdentity() !== identity) this.#space = undefined;
+    if (press && (press.node.getRootNode().activeElement !== press.node || !current(press))) {
+      this.#space = undefined;
+    }
+    for (const [id, active] of this.#active) {
+      if (!current(active)) this.#active.delete(id);
+    }
+    for (const [node, pending] of this.#pending) {
+      if (!current(pending)) {
+        clearTimeout(pending.timer);
+        this.#pending.delete(node);
+      }
+    }
   }
 
   blur(event) {
@@ -37,27 +52,28 @@ export class RowGestures {
   keyUp(event, fire) {
     if (event.key !== ' ') return;
     event.preventDefault();
-    this.checkSpace();
+    this.checkRows();
     const press = this.#space;
     this.#space = undefined;
     if (press?.node === event.currentTarget) fire('tap');
   }
 
-  start(event, key) {
+  start(event) {
     if (event.button !== 0 || event.isPrimary === false) return;
     const node = event.currentTarget;
+    const identity = node.rowIdentity();
     const time = performance.now();
     const pending = this.#pending.get(node);
     // Reserve the first tap on the second down. A slow release must not
     // dispatch the first action halfway through a double tap or a hold.
-    const double = pending?.key === key && time < pending.deadline;
+    const double = pending && current(pending) && time < pending.deadline;
     if (pending) {
       clearTimeout(pending.timer);
       this.#pending.delete(node);
-      if (!double && pending.key === key) pending.tap();
+      if (!double) pending.tap();
     }
     this.#active.set(event.pointerId, {
-      node, key, time, double, x: event.clientX, y: event.clientY,
+      node, identity, time, double, x: event.clientX, y: event.clientY,
     });
   }
 
@@ -74,12 +90,12 @@ export class RowGestures {
     }
   }
 
-  finish(event, key, fire) {
+  finish(event, fire) {
     this.move(event);
     const press = this.#active.get(event.pointerId);
     this.cancel(event);
     const node = event.currentTarget;
-    if (event.button !== 0 || !press || press.node !== node || press.key !== key) return;
+    if (event.button !== 0 || !press || press.node !== node || !current(press)) return;
     if (performance.now() - press.time >= 500) {
       if (selectingText(node)) return;
       fire('hold');
@@ -88,13 +104,13 @@ export class RowGestures {
     } else {
       const deadline = performance.now() + 250;
       const tap = () => {
-        if (node.isConnected && node.dataset.row === key) fire('tap');
+        if (current(press)) fire('tap');
       };
       const timer = setTimeout(() => {
         this.#pending.delete(node);
         tap();
       }, 250);
-      this.#pending.set(node, { key, timer, deadline, tap });
+      this.#pending.set(node, { node, identity: press.identity, timer, deadline, tap });
     }
   }
 
