@@ -65,6 +65,45 @@ await withCardBrowser(async (page) => {
   await tap();
   assert.deepEqual(await calls(), [['light', 'turn_off', service_data, undefined]]);
 
+  const legacyList = (entity_id) => ({
+    action: 'call-service', service: 'light.turn_on', service_data: { entity_id, transition: 3 },
+  });
+  for (const ids of ['light.fake, light.desk', 'light.fake,light.desk', ['light.fake', 'light.desk']]) {
+    const action = legacyList(ids);
+    await mount({ tap_action: action, double_tap_action: {} });
+    await tap();
+    assert.deepEqual(await calls(), [['light', 'turn_on', action.service_data, undefined]]);
+    await vma.dblclick();
+    await settle();
+    assert.equal((await calls()).length, 1);
+    assert.deepEqual(await moreInfo(), [combinedConfig.entity]);
+  }
+  const savedList = legacyList('light.fake, light.desk');
+  for (const invalid of [
+    ...[',light.fake', 'light.fake,', 'light.fake, ,light.desk', 'light.fake, nope',
+      'light.fake,light._desk', 'light.fake,light.desk__1', 'all,light.fake', 'light.fake,all',
+      ['all', 'light.fake'], ['light.fake,light.desk'], []].map(legacyList),
+    { ...savedList, target: { entity_id: 'light.other' } },
+    { ...savedList, target: {} },
+    { ...legacy, target: { entity_id: 'all', area_id: 'hall' } },
+    { ...savedList, service_data: {entity_id:'all', device_id:'abc'} },
+    { ...legacy, target: { entity_id: 'light.fake, light.desk' } },
+    { ...legacy, target: { area_id: 'hall', exclude: { entity_id: 'light.fake' } } },
+    { ...legacy, data: savedList.service_data },
+    { action: 'call-service', service: legacy.service, data: savedList.service_data },
+    { action: 'call-service', service: legacy.service, service_data: {} },
+  ]) {
+    const blocked = await mount({ tap_action: invalid });
+    await tap();
+    assert.deepEqual(await calls(), [], JSON.stringify(invalid));
+    assert.equal(await blocked.getByRole('alert').count(), 1);
+  }
+  const unauthorized = await mount({ tap_action: savedList }, true);
+  await tap();
+  assert.deepEqual(await calls(), [['light', 'turn_on', savedList.service_data, undefined]]);
+  assert.equal(await unauthorized.getByRole('alert').count(), 1);
+  assert.doesNotMatch(await unauthorized.innerText(), /private-token/);
+
   // Older dashboard editors saved an empty target even for services without one.
   const message = { message: 'Test' };
   const update = { action: 'perform-action', perform_action: 'homeassistant.update_entity', confirmation: false };

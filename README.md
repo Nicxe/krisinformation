@@ -186,6 +186,12 @@ For a dashboard popup, use `action: navigate` with a quoted fragment such as `na
 
 For service actions use `perform-action`, `perform_action`, `data` and `target`. Older `call-service`, `service` and `service_data` configurations remain supported. Specify a single, unambiguous destination. For a service that requires a target, omitting it or combining conflicting destinations blocks the call. For a service without a target, Home Assistant must provide its service description.
 
+Legacy `call-service` supports a list or a comma-separated string such as
+`light.hall, light.desk` in `service_data.entity_id`. Each ID must be valid.
+Leave out `target` when the IDs are in the service data. Empty entries,
+mixing `all` with individual IDs and unsupported `target.exclude` settings
+block the entire action.
+
 An empty `target: {}` is accepted only for a known service that needs no target and has no destination in its data. If a legacy action specifies an entity in `service_data`, omit the empty `target` field.
 
 ```yaml
