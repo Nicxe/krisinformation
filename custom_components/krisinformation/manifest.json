@@ -1,7 +1,8 @@
 {
   "domain": "krisinformation",
   "name": "Krisinformation",
-  "after_dependencies": ["lovelace"],
+  "after_dependencies": ["http", "lovelace", "websocket_api"],
+  "categories": ["weather_alerts.public_warnings"],
   "codeowners": ["@Nicxe"],
   "config_flow": true,
   "documentation": "https://github.com/Nicxe/krisinformation",

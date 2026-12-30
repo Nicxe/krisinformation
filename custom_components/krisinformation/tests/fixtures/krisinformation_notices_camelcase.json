@@ -1,0 +1,51 @@
+[
+  {
+    "id": "notice-local",
+    "contentId": 901,
+    "contentTypeName": "featurepage",
+    "noticeType": 2,
+    "headline": "Information om övningen",
+    "preamble": null,
+    "bodyText": "<p>Samling &amp; genomgång.</p>",
+    "mobileBody": "<p>Läs <strong>programmet</strong>.</p>",
+    "imageLink": null,
+    "imageCaption": null,
+    "videoUrl": null,
+    "videoCaption": null,
+    "youtubeId": null,
+    "links": [
+      {
+        "text": "Program",
+        "url": "https://example.org/program"
+      }
+    ],
+    "changedDate": "2026-12-11T09:00:00+01:00",
+    "sortOrder": 0,
+    "area": [
+      {
+        "type": "County",
+        "description": "Västra Götalands län",
+        "coordinate": null,
+        "coordinateObject": null
+      }
+    ],
+    "layout": {
+      "backgroundColor": "#FFFFFF",
+      "icon": "notices_information",
+      "rightAlignedIcon": false
+    }
+  },
+  {
+    "id": "notice-unlocated",
+    "contentId": 902,
+    "contentTypeName": "featurepage",
+    "noticeType": 1,
+    "headline": "Information inför nästa övning",
+    "bodyText": "Mer information kommer.",
+    "changedDate": "2026-12-11T08:30:00Z",
+    "mobileBody": null,
+    "links": null,
+    "area": null,
+    "layout": null
+  }
+]

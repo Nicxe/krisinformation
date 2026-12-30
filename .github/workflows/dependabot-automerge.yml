@@ -4,9 +4,7 @@ on:
   pull_request:
     types: [opened, reopened, synchronize]
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -14,8 +12,11 @@ concurrency:
 
 jobs:
   automerge:
+    permissions:
+      contents: write
+      pull-requests: write
     if: >-
       github.actor == 'dependabot[bot]' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository
-    uses: nicxe/.github/.github/workflows/reusable-dependabot-automerge.yml@main
+    uses: nicxe/.github/.github/workflows/reusable-dependabot-automerge.yml@688fc7a21cfe464929b6e238374aab544c149c17 # Nicxe/.github

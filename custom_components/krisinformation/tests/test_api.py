@@ -6,18 +6,23 @@ import asyncio
 from copy import deepcopy
 from datetime import timedelta
 import json
+import traceback
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs
 
 import pytest
+from aiohttp import ClientConnectionError, ClientResponseError
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from custom_components.krisinformation.api import (
     KrisinformationApiClient,
     KrisinformationApiConnectionError,
+    KrisinformationApiError,
     KrisinformationApiResponseError,
+    KrisinformationApiTimeoutError,
+    NewsSnapshot,
 )
 from custom_components.krisinformation.const import (
     INTEGRATION_VERSION,
@@ -32,6 +37,7 @@ from custom_components.krisinformation.coordinator import (
     KrisinformationNewsCoordinator,
     KrisinformationNoticesCoordinator,
 )
+from custom_components.krisinformation.event_tracker import ContentEventTracker
 from custom_components.krisinformation.helpers import (
     content_matches_geography,
     county_code_for_location,
@@ -168,6 +174,68 @@ async def test_invalid_payload_raises_response_error(
         await client.async_get_news(language="sv-SE")
 
 
+@pytest.mark.parametrize("failure", ["network", "http", "timeout", "encoding"])
+async def test_api_exceptions_hide_provider_details(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    failure: str,
+) -> None:
+    """Keep unknown response text and request parameters out of tracebacks."""
+    private = "private-provider-text"
+    url = "https://example.org/private-query"
+    errors = {
+        "network": ClientConnectionError(f"{private} {url}"),
+        "http": ClientResponseError(
+            MagicMock(real_url=url), (), status=403, message=private
+        ),
+        "timeout": TimeoutError(private),
+        "encoding": ClientResponseError(
+            MagicMock(real_url=url), (), status=200, message=private
+        ),
+    }
+    aioclient_mock.get(KRISINFORMATION_NEWS_URL, exc=errors[failure])
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+    with pytest.raises(KrisinformationApiError) as caught:
+        await client.async_get_news(language="sv-SE")
+    trace = "".join(traceback.format_exception(caught.value))
+    assert private not in trace
+    assert url not in trace
+    if failure == "http":
+        assert "403" in str(caught.value)
+    if failure == "encoding":
+        assert "Invalid response encoding" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("error_type", "category"),
+    [
+        (KrisinformationApiTimeoutError, "timeout"),
+        (KrisinformationApiConnectionError, "network"),
+        (KrisinformationApiResponseError, "invalid_response"),
+    ],
+)
+async def test_content_errors_use_safe_categories(
+    hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
+    error_type: type[KrisinformationApiError],
+    category: str,
+) -> None:
+    """Keep arbitrary API error descriptions out of logs and HA tracebacks."""
+    private = "private-provider-text https://example.org/private-query"
+    client = AsyncMock(spec=KrisinformationApiClient)
+    client.async_get_notices.side_effect = error_type(private)
+    entry = MockConfigEntry(domain="krisinformation", version=5)
+    coordinator = KrisinformationNoticesCoordinator(hass, client, entry)
+    await coordinator.async_refresh()
+    assert coordinator.health.error == category
+    assert coordinator.health.last_failure_at is not None
+    assert coordinator.last_exception is not None
+    trace = "".join(traceback.format_exception(coordinator.last_exception))
+    for value in private.split():
+        assert value not in trace
+        assert value not in caplog.text
+
+
 async def test_content_coordinators_are_independent(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
@@ -231,8 +299,8 @@ async def test_notices_coordinator_option_filters_smhi_weather_warnings(
 
     client = MagicMock()
     client.async_get_notices = AsyncMock(return_value=items)
-    event_tracker = MagicMock()
-    event_tracker.async_process = AsyncMock()
+    event_tracker = ContentEventTracker(hass, "local_notices")
+    await event_tracker.async_load()
     entry = MockConfigEntry(
         domain="krisinformation",
         data={"name": "Local", "municipality": "Göteborg"},
@@ -253,9 +321,9 @@ async def test_notices_coordinator_option_filters_smhi_weather_warnings(
 
     assert coordinator.data is not None
     assert [item.identifier for item in coordinator.data] == expected_identifiers
-    processed_items = event_tracker.async_process.await_args.args[1]
-    assert [item.identifier for item in processed_items] == expected_identifiers
-    scope = json.loads(event_tracker.async_process.await_args.kwargs["scope"])
+    history = await event_tracker._store.async_load()
+    assert list(history["notices"]["items"]) == expected_identifiers
+    scope = json.loads(history["notices"]["scope"])
     assert scope["include_smhi_weather_warnings"] is include_smhi_weather_warnings
 
 
@@ -312,7 +380,9 @@ async def test_news_coordinator_applies_source_and_geographic_options(
     news_response[0]["Area"][0]["Description"] = "Västra Götalands län"
     items = tuple(NewsItem.from_api(item) for item in news_response)
     client = MagicMock()
-    client.async_get_news = AsyncMock(return_value=items)
+    client.async_get_news_snapshot = AsyncMock(
+        return_value=NewsSnapshot(items, frozenset(item.identifier for item in items))
+    )
     entry = MockConfigEntry(
         domain="krisinformation",
         data={"name": "Local", "municipality": "Göteborg"},
@@ -331,7 +401,7 @@ async def test_news_coordinator_applies_source_and_geographic_options(
 
     await coordinator.async_refresh()
 
-    client.async_get_news.assert_awaited_once_with(
+    client.async_get_news_snapshot.assert_awaited_once_with(
         language="sv-SE",
         county_codes=("14",),
         all_counties=False,
@@ -347,6 +417,7 @@ async def test_disabled_news_source_avoids_api_requests(
     """Test disabling news avoids unnecessary cloud polling."""
     client = MagicMock()
     client.async_get_news = AsyncMock()
+    client.async_get_news_snapshot = AsyncMock()
     entry = MockConfigEntry(
         domain="krisinformation",
         data={"name": "VMA only", "municipality": "Hela Sverige"},
@@ -360,3 +431,4 @@ async def test_disabled_news_source_avoids_api_requests(
 
     assert coordinator.data == ()
     client.async_get_news.assert_not_awaited()
+    client.async_get_news_snapshot.assert_not_awaited()

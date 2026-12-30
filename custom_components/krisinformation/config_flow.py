@@ -6,7 +6,7 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
 from homeassistant.helpers import selector
@@ -169,15 +169,36 @@ def _parse_options(
     return options, {}
 
 
+def _title(data: dict[str, Any]) -> str:
+    """Match only titles generated from the saved name and location."""
+    return f"{data.get(CONF_NAME, 'Krisinformation')} ({data.get(CONF_MUNICIPALITY, MUNICIPALITY_DEFAULT)})"
+
+
+def _merged_options(entry: ConfigEntry, options: dict[str, Any]) -> dict[str, Any]:
+    """Preserve old optional keys and skip writes for implicit defaults."""
+    return {
+        **entry.options,
+        **{
+            key: value
+            for key, value in options.items()
+            if value != _option_value(entry, key)
+        },
+    }
+
+
 class OptionsFlowHandler(config_entries.OptionsFlow):
     """Handle source and filter options."""
 
     async def async_step_init(self, user_input=None):
         options, errors = _parse_options(user_input)
         if user_input is not None and not errors:
-            return self.async_create_entry(
-                title="", data={**self.config_entry.options, **options}
-            )
+            entry = self.config_entry
+            merged = _merged_options(entry, options)
+            if entry.state is ConfigEntryState.SETUP_RETRY and merged != entry.options:
+                # The setup listener is absent until the first successful load.
+                self.hass.config_entries.async_update_entry(entry, options=merged)
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
+            return self.async_create_entry(title="", data=merged)
 
         defaults = {
             key: _option_value(self.config_entry, key) for key in _OPTION_DEFAULTS
@@ -193,6 +214,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Configure Krisinformation."""
 
     VERSION = 5
+    MINOR_VERSION = 2
 
     def __init__(self) -> None:
         self._pending_entry_title: str | None = None
@@ -234,7 +256,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         options, errors = _parse_options(user_input)
         if user_input is not None and not errors:
             data = _entry_data(user_input)
-            title = f"{data[CONF_NAME]} ({data[CONF_MUNICIPALITY]})"
+            title = _title(data)
             return self._show_reload_notice_step(
                 title=title, data=data, options=options
             )
@@ -268,12 +290,21 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         new_options, errors = _parse_options(user_input)
         if user_input is not None and not errors:
-            return self.async_update_reload_and_abort(
+            data = {**entry.data, **_entry_data(user_input)}
+            options = _merged_options(entry, new_options)
+            if data == entry.data and options == entry.options:
+                return self.async_abort(reason="unchanged")
+            title = _title(data) if entry.title == _title(entry.data) else entry.title
+            result = self.async_update_and_abort(
                 entry,
-                data=_entry_data(user_input),
-                options={**entry.options, **new_options},
+                title=title,
+                data=data,
+                options=options,
                 reason="reconfigured",
             )
+            if entry.state is ConfigEntryState.SETUP_RETRY:
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
+            return result
 
         return self.async_show_form(
             step_id="reconfigure", data_schema=schema, errors=errors

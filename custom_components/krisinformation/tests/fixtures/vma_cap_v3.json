@@ -1,0 +1,34 @@
+{
+  "timestamp": "2026-12-01T10:05:00Z",
+  "alerts": [
+    {
+      "identifier": "message-a1",
+      "sender": "radio.example",
+      "sent": "2026-12-01T11:00:00+01:00",
+      "status": "Actual",
+      "msgType": "Alert",
+      "scope": "Public",
+      "references": null,
+      "note": null,
+      "incidents": "incident-a",
+      "info": [
+        {
+          "language": "sv-SE",
+          "category": ["Safety", "Fire"],
+          "event": "Exempelbrand",
+          "urgency": "Immediate",
+          "severity": "Severe",
+          "certainty": "Observed",
+          "expires": "2026-12-01T12:00:00+01:00",
+          "senderName": "Exempelmyndigheten",
+          "description": "Exempeltext på svenska.",
+          "instruction": null,
+          "responseType": null,
+          "web": "https://example.org/vma",
+          "parameters": [{"valueName": "sample", "value": "a"}],
+          "area": [{"areaDesc": "Stockholm", "geocode": [{"valueName": "Kommun", "value": "0180"}]}]
+        }
+      ]
+    }
+  ]
+}
