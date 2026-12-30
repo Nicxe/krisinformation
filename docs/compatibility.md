@@ -148,6 +148,12 @@ On the next successful updates, enabled VMA entities write their state
 before the integration sends the corresponding events. A cancellation
 can leave the binary sensor on if other incidents remain active. Severity
 filters affect the sensor, while events cover the selected area.
+If an active incident is represented only by an Update or Cancel with a
+future send time, or an Update whose validity has not started yet, the VMA
+poll fails temporarily. The last comparison survives. An original revision
+still present and valid can remain active. A genuine gap still counts as
+missing. After reload an unexpired checkpoint can prevent a premature clear
+but never makes an incident active on its own.
 Only CAP Cancel triggers `canceled_alert`. Missing and expired events
 carry the previous message with `confirmed: false`. Translations have a
 separate event. A transition through unavailable must not trigger a

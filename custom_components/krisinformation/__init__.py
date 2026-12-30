@@ -729,6 +729,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             now,
             self._history.records.copy(),
             set(),
+            previous=self._incident_state if self._events_initialized else None,
             retention=multilingual_expiries(records),
         )
         return {
@@ -855,6 +856,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             now,
             self._history.records,
             repeated_cancels,
+            previous=self._incident_state if self._events_initialized else None,
             retention=retention,
         )
         expired_ids = {key for key, message in current.items() if expired(message, now)}

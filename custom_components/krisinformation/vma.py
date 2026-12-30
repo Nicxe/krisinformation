@@ -226,6 +226,7 @@ def resolve_incidents(
     history: dict[str, dict],
     repeated_cancels: set[str],
     *,
+    previous: dict[str, dict] | None,
     retention: dict[str, float] | None = None,
 ) -> dict[str, dict]:
     """Select one effective revision per incident before checking expiry.
@@ -240,18 +241,25 @@ def resolve_incidents(
         return parse_time(message["info"]["expires"]).timestamp()
 
     revisions: dict[str, list[dict]] = {}
+    pending_replacements: set[str] = set()
     deferred: list[dict] = []
     for message in messages:
         if (
             message["status"] not in statuses
             or message["scope"] != "Public"
             or message["msgType"] not in {"Alert", "Update", "Cancel"}
-            or parse_time(message["sent"]) > now
         ):
+            continue
+        kind = message["msgType"]
+        if parse_time(message["sent"]) > now:
+            if kind in {"Update", "Cancel"}:
+                pending_replacements.update(message["incidents"].split())
             continue
         info = message["info"]
         start = info["effective"] or info["onset"]
-        if message["msgType"] != "Cancel" and start and parse_time(start) > now:
+        if kind != "Cancel" and start and parse_time(start) > now:
+            if kind == "Update":
+                pending_replacements.update(message["incidents"].split())
             deferred.append(message)
             continue
         for incident in sorted(set(message["incidents"].split())):
@@ -260,6 +268,18 @@ def resolve_incidents(
     selected = {}
     # Work on a copy: one inconsistent incident invalidates the entire poll.
     next_history = {k: v for k, v in history.items() if v["until"] > now.timestamp()}
+    # An early replacement alone is not evidence that the prior warning
+    # disappeared. After reload only the unexpired boundary is available.
+    for incident in pending_replacements.difference(revisions):
+        prior = next_history.get(incident)
+        if (
+            prior
+            and prior["expires"] is not None
+            and prior["expires"] > now.timestamp()
+            and (previous is None or incident in previous)
+        ):
+            raise InvalidFeed("Only a future replacement of an active VMA is present")
+
     for incident, candidates in sorted(revisions.items()):
         referenced = {ref for item in candidates for ref in _reference_ids(item)}
         # A tie in sent time must resolve identically in either feed order.
