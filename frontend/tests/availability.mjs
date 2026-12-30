@@ -101,6 +101,7 @@ async function checkReconnect(page) {
     await element.updateComplete;
   }, name);
   await signal('disconnected');
+  await assertStatus(card, 'vma', 'offline');
   assert.equal(await card.locator('.checked').count(), 0);
   await page.clock.runFor(125000);
   assert.equal(await pending(), 0);
@@ -119,6 +120,7 @@ async function checkReconnect(page) {
   await reply(card, 'test');
   await reply(card, null); // Unsupported result from the interrupted request.
   assert.match(await status(card).innerText(), /2026/);
+  await assertStatus(card, 'vma', 'waiting');
   await page.clock.runFor(59999);
   assert.equal(await pending(), 0);
   await page.clock.runFor(10000);
@@ -136,6 +138,70 @@ async function checkReconnect(page) {
   assert.equal(await page.evaluate(() => window.healthListeners.size), 0);
   await page.clock.runFor(130000);
   assert.equal(await pending(), 1, 'no more requests after removal');
+}
+
+async function checkCachedStates(page) {
+  for (const empty of [true, false]) {
+    const hass = sampleHass();
+    hass.connected = true;
+    hass.language = empty ? 'sv' : 'en';
+    if (empty) {
+      hass.states[entity].state = '0';
+      hass.states[entity].attributes.alerts = [];
+    }
+    // Older sensors have no registry or health command. Disconnecting must
+    // still invalidate the status even with identical state references.
+    const card = await mountCard(page, combinedConfig, hass);
+    const connect = (connected) => card.evaluate(async (element, connected) => {
+      element.hass = { ...element.hass, connected };
+      await element.updateComplete;
+    }, connected);
+    await connect(false);
+    await page.clock.fastForward(30 * 60 * 1000);
+    await assertStatus(card, 'vma', 'offline');
+    assert.match(await status(card).innerText(), empty ? /Frånkopplad/ : /Disconnected/);
+    assert.doesNotMatch(await status(card).innerText(), /Inga aktiva VMA|Available/);
+    assert.equal(await card.locator('.alert').count(), empty ? 2 : 3);
+    assert.deepEqual(await card.locator('.source-count').allTextContents(), ['—', '—', '—', '—']);
+    await connect(true);
+    await assertStatus(card, 'vma', 'waiting');
+    await card.evaluate(async (element, id) => {
+      const { states } = element.hass;
+      element.hass = { ...element.hass, states: { ...states, [id]: { ...states[id] } } };
+      await element.updateComplete;
+    }, news_entity);
+    await assertStatus(card, 'news', 'available');
+    await assertStatus(card, 'vma', 'waiting');
+    await refresh(card, hass);
+    await assertStatus(card, 'vma', empty ? 'empty' : 'available');
+    await card.evaluate(async (element) => {
+      element.hass = { ...element.hass, connection: new EventTarget() };
+      await element.updateComplete;
+      element.hass = { ...element.hass, connection: new EventTarget() };
+      await element.updateComplete;
+    });
+    await assertStatus(card, 'vma', 'waiting');
+    await card.evaluate(async (element) => {
+      element.hass = { ...element.hass, states: structuredClone(element.hass.states) };
+      await element.updateComplete;
+      element.hass.connection.dispatchEvent(new Event('disconnected'));
+      element.hass.connection.dispatchEvent(new Event('ready'));
+      await element.updateComplete;
+    });
+    await assertStatus(card, 'vma', 'waiting');
+    await card.evaluate(async (element) => {
+      const { connection } = element.hass;
+      connection.connected = false;
+      connection.dispatchEvent(new Event('disconnected'));
+      await element.updateComplete;
+      element.remove();
+      connection.connected = true;
+      element.hass = { ...element.hass, states: structuredClone(element.hass.states) };
+      document.body.replaceChildren(element);
+      await element.updateComplete;
+    });
+    await assertStatus(card, 'vma', empty ? 'empty' : 'available');
+  }
 }
 
 async function checkSourceFields(page) {
@@ -466,6 +532,7 @@ await withCardBrowser(async (page) => {
   }
 
   await checkReconnect(page);
+  await checkCachedStates(page);
   for (const [before, after] of [['test', 'production'], ['production', 'test']]) {
     for (const unavailable of [false, true]) {
       const current = await pendingFeed(page, before);

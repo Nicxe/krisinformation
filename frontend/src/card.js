@@ -32,7 +32,7 @@ export class KrisinformationAlertCard extends LitElement {
     if (this._gestureUser !== user || changed.has('_activeSource')) this._gestures.clear();
     this._gestureUser = user;
     // Invalidate the previous source's timestamp before painting the new state.
-    this._reader.update(this);
+    this._reader.update(this, changed.get('hass'));
   }
 
   updated() {
@@ -138,6 +138,12 @@ export class KrisinformationAlertCard extends LitElement {
     const statuses = {};
     const alerts = this._alerts(statuses);
     const cfg = this.config || {};
+    for (const source of this._configuredSources()) {
+      if (['available', 'empty', 'partial'].includes(statuses[source])) {
+        const state = this.hass.states[sourceId(cfg, source)];
+        statuses[source] = this._reader.staleStatus(state) ?? statuses[source];
+      }
+    }
     const sources = this._includedSources();
     const active = this._showSourceFilter() && sources.includes(this._activeSource)
       ? this._activeSource : 'all';
@@ -176,7 +182,8 @@ export class KrisinformationAlertCard extends LitElement {
     return {
       sources, active, matches, statuses,
       total: sorted.length,
-      filteredOut: !sorted.length && alerts.some(inView),
+      filteredOut: !sorted.length && alerts.some((item) => inView(item) &&
+        !['offline', 'waiting'].includes(statuses[item.source_type])),
       visible: max >= 1 ? sorted.slice(0, max) : sorted,
     };
   }
@@ -282,7 +289,8 @@ export class KrisinformationAlertCard extends LitElement {
     return html`
       <nav class="source-filter" aria-label="${this._t('filter_by_source')}">
         ${buttons.map((source) => {
-          const known = source === 'all' ? sources.some(readable) : readable(source);
+          const known = source === 'all' ? sources.some(readable) &&
+            !sources.some((s) => ['offline', 'waiting'].includes(statuses[s])) : readable(source);
           const count = source === 'all' ? matches.length : matches.filter((item) => item.source_type === source).length;
           const selected = active === source;
           return html`
@@ -646,6 +654,7 @@ export class KrisinformationAlertCard extends LitElement {
     if (!previous || !this.hass) return true;
     if (this._dateProfileKey(previous) !== this._dateProfileKey() ||
         previous.user?.id !== this.hass.user?.id ||
+        previous.connected !== this.hass.connected ||
         previous.connection !== this.hass.connection ||
         Boolean(previous.callWS) !== Boolean(this.hass.callWS)) return true;
     // HA replaces state objects on changes. Skip normalization for unrelated updates.
@@ -664,6 +673,8 @@ export class KrisinformationAlertCard extends LitElement {
         confirm_action: 'Run action',
         action_failed: 'Action failed. Check the action, target, confirmation settings and your permissions.',
         no_alerts: 'No matching active alerts',
+        offline: 'Disconnected. Showing last known information.',
+        waiting: 'Waiting for updated information. Showing last known information.',
         test: 'Test feed', production: 'Live feed', unknown_environment: 'Unknown environment',
         available: 'Available', empty: 'No items', missing: 'Sensor missing. Check card settings.',
         unavailable: 'Cannot check this feed', invalid: 'Invalid sensor data',
@@ -695,6 +706,8 @@ export class KrisinformationAlertCard extends LitElement {
         confirm_action: 'Kör åtgärden',
         action_failed: 'Åtgärden misslyckades. Kontrollera åtgärd, mål, bekräftelse och behörigheter.',
         no_alerts: 'Inga aktiva VMA i urvalet',
+        offline: 'Frånkopplad. Visar senast kända uppgifter.',
+        waiting: 'Väntar på uppdatering. Visar senast kända uppgifter.',
         test: 'Testflöde', production: 'Ordinarie flöde', unknown_environment: 'Okänd miljö',
         available: 'Tillgänglig', empty: 'Inga poster', missing: 'Sensorn saknas. Kontrollera kortets inställningar.',
         unavailable: 'Källan kan inte kontrolleras', invalid: 'Ogiltiga sensordata',
