@@ -280,3 +280,59 @@ async def test_duplicate_revisions_and_conflicting_latest_recovery(
         assert [
             (event.event_type, event.data["headline"]) for event in content_events
         ] == [(updated, "Revised")]
+
+
+@pytest.mark.parametrize(
+    "source,field",
+    [("news", "Updated"), ("notices", "ChangedDate"), ("news", "Published")],
+)
+async def test_mixed_naive_and_timezone(poll, content_events, source, field):
+    """Neither response order may decide a conflicting pair without a zone."""
+    row = {"ContentId": 1, "Headline": "Current", field: "2026-12-01T08:30:00Z"}
+    ambiguous = {**row, "Headline": "Unknown timezone", field: "2026-12-01T09:00:00"}
+    _, baseline = await poll(source, [row])
+    for pair in ([row, ambiguous], [ambiguous, row]):
+        state, saved = await poll(source, pair)
+        assert state.state == "unavailable"
+        assert saved == baseline and not content_events
+    state, _ = await poll(source, [ambiguous])
+    assert state.attributes["latest"]["headline"] == "Unknown timezone"
+    assert [event.data["reason"] for event in content_events] == ["updated"]
+
+
+@pytest.mark.parametrize(
+    "source,field", [("news", "Updated"), ("notices", "ChangedDate")]
+)
+async def test_edit_time_is_separate_from_display_order(
+    poll, content_events, source, field
+):
+    """An unchanged newer snapshot can prove the next edit appears older."""
+    current = {"ContentId": 1, "Headline": "Current", field: "2026-12-01T09:00:00Z"}
+    equal = {**current, "Headline": "Correction", field: "2026-12-01T11:00:00+02:00"}
+    _, baseline = await poll(source, [current])
+    state, revised = await poll(source, [equal])
+    assert state.attributes["latest"]["headline"] == "Correction"
+    assert revised != baseline
+    newer = {**equal, field: "2026-12-01T12:00:00+01:00"}
+    _, saved = await poll(source, [newer])
+    assert saved == revised
+    middle = {**current, field: "2026-12-01T10:00:00Z"}
+    state, saved = await poll(source, [middle])
+    assert state.attributes["latest"]["headline"] == "Correction"
+    assert saved == revised
+    assert [event.data["reason"] for event in content_events] == ["updated"]
+    naive = {**middle, field: "2026-12-01T08:00:00"}
+    state, _ = await poll(source, [naive])
+    assert state.attributes["latest"]["headline"] == "Current"
+    assert [event.data["reason"] for event in content_events] == ["updated", "updated"]
+
+
+async def test_publication_date_alone_does_not_delay_edits(poll, content_events):
+    """Earlier publication alone is not evidence of stale news."""
+    row = {"ContentId": 2, "Headline": "Original", "Published": "2026-12-01T10:00:00Z"}
+    await poll("news", [row])
+    state, _ = await poll(
+        "news", [{**row, "Published": "2026-11-30T10:00:00Z", "Headline": "Correction"}]
+    )
+    assert state.attributes["latest"]["headline"] == "Correction"
+    assert [event.data["reason"] for event in content_events] == ["updated"]

@@ -111,12 +111,11 @@ def _newest(items: Iterable[_Item]) -> tuple[_Item, ...]:
             row.is_test != first.is_test for row in group
         ):
             raise KrisinformationApiResponseError("Conflicting news test flags")
-        if any(
-            (row.updated or row.published) is None
-            if isinstance(row, NewsItem)
-            else row.changed is None
+        times = (
+            (row.updated or row.published) if isinstance(row, NewsItem) else row.changed
             for row in group
-        ):
+        )
+        if any(value is None or value.tzinfo is None for value in times):
             raise KrisinformationApiResponseError("Ambiguous content revision time")
         latest = max(group, key=lambda row: row.sort_datetime)
         if any(
