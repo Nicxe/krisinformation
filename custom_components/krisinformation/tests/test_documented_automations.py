@@ -241,6 +241,7 @@ async def test_mobile_notification_queue(
     news_response: list[dict],
     cap_alert: dict,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
     source: str,
     size: int,
     blocked: bool,
@@ -251,16 +252,24 @@ async def test_mobile_notification_queue(
     (automation,) = [
         a for a in examples[0] if a["triggers"][0].get("event_type") == event_type
     ]
-    calls = []
+    calls = async_mock_service(hass, "notify", "mobile_app_your_phone")
     events = []
     started = asyncio.Event()
     release = asyncio.Event()
 
-    async def notify(call: ServiceCall) -> None:
-        calls.append(call.data["title"])
-        started.set()
-        if blocked:
-            await release.wait()
+    registry = type(hass.services)
+    original = registry.async_call
+
+    async def delay_return(self, domain, service, *args, **kwargs):
+        result = await original(self, domain, service, *args, **kwargs)
+        if self is hass.services and (domain, service) == (
+            "notify",
+            "mobile_app_your_phone",
+        ):
+            started.set()
+            if blocked:
+                await release.wait()
+        return result
 
     @callback
     def observe(event: Event) -> None:
@@ -273,7 +282,7 @@ async def test_mobile_notification_queue(
             for record in caplog.records
         )
 
-    hass.services.async_register("notify", "mobile_app_your_phone", notify)
+    monkeypatch.setattr(registry, "async_call", delay_return)
     assert await async_setup_component(hass, "automation", {"automation": [automation]})
     await hass.async_block_till_done()
     (state,) = hass.states.async_all("automation")
@@ -324,17 +333,17 @@ async def test_mobile_notification_queue(
                 assert hass.states.get(state.entity_id).attributes["current"] == min(
                     size, 50
                 )
-                assert calls == labels[:1]
+                assert [call.data["title"] for call in calls] == labels[:1]
     finally:
         release.set()
         await hass.async_block_till_done()
     assert [event.data["identifier"] for event in events] == labels
     assert hass.states.get(state.entity_id).attributes["current"] == 0
-    assert calls == labels[:50]
+    assert [call.data["title"] for call in calls] == labels[:50]
     assert rejected() == max(0, size - 50)
     assert automation["max"] == 50 and automation["max_exceeded"] == "warning"
     await coordinator.async_refresh()
     await hass.async_block_till_done()
     assert aioclient_mock.call_count == 2
-    assert len(events) == size and calls == labels[:50]
+    assert len(events) == size and len(calls) == min(size, 50)
     assert rejected() == max(0, size - 50)
