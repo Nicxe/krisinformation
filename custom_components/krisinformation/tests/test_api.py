@@ -300,7 +300,7 @@ async def test_notices_coordinator_option_filters_smhi_weather_warnings(
     client = MagicMock()
     client.async_get_notices = AsyncMock(return_value=items)
     event_tracker = ContentEventTracker(hass, "local_notices")
-    event_tracker.async_process = AsyncMock()
+    await event_tracker.async_load()
     entry = MockConfigEntry(
         domain="krisinformation",
         data={"name": "Local", "municipality": "Göteborg"},
@@ -321,9 +321,9 @@ async def test_notices_coordinator_option_filters_smhi_weather_warnings(
 
     assert coordinator.data is not None
     assert [item.identifier for item in coordinator.data] == expected_identifiers
-    processed_items = event_tracker.async_process.await_args.args[1]
-    assert [item.identifier for item in processed_items] == expected_identifiers
-    scope = json.loads(event_tracker.async_process.await_args.kwargs["scope"])
+    history = await event_tracker._store.async_load()
+    assert list(history["notices"]["items"]) == expected_identifiers
+    scope = json.loads(history["notices"]["scope"])
     assert scope["include_smhi_weather_warnings"] is include_smhi_weather_warnings
 
 

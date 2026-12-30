@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
+from unittest.mock import patch
 
 import pytest
 from homeassistant.core import CoreState, Event, HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry, async_mock_service
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
@@ -177,3 +180,88 @@ async def test_only_permanent_removal_deletes_own_history(
     await hass.async_block_till_done()
     assert _history_key(first) not in hass_storage
     assert hass_storage[_history_key(second)] == second_history
+
+
+@pytest.mark.parametrize("source", ["news", "notices"])
+async def test_older_refresh_queued_behind_startup(
+    hass: HomeAssistant,
+    hass_storage: dict,
+    aioclient_mock: AiohttpClientMocker,
+    source: str,
+) -> None:
+    """A refresh waiting behind the first startup save sees the second feed's edit."""
+    entry = _entry()
+    entry.add_to_hass(hass)
+    _responses(aioclient_mock, [], [], snapshot())
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    tracker = entry.runtime_data.event_tracker
+    coordinator = getattr(entry.runtime_data, f"{source}_coordinator")
+    other = "notices" if source == "news" else "news"
+    current = {"ContentId": 1, "Headline": "Current"}
+    older = {"ContentId": 1, "Headline": "Older"}
+
+    def respond(item: dict, minute: int) -> None:
+        date = f"2026-12-01T10:{minute:02}:00Z"
+        _responses(
+            aioclient_mock,
+            [{**item, "Updated": date}],
+            [{**item, "ChangedDate": date}],
+            snapshot(),
+        )
+
+    hass.set_state(CoreState.starting)
+    respond(current, 10)
+    await coordinator.async_refresh()
+    await getattr(entry.runtime_data, f"{other}_coordinator").async_refresh()
+    observed = []
+
+    @callback
+    def observe(event: Event) -> None:
+        observed.append(event.data)
+
+    for name in _CONTENT_EVENTS:
+        hass.bus.async_listen(name, observe)
+    writing = asyncio.Event()
+    queued = asyncio.Event()
+    save = tracker._store.async_save
+    process = tracker.async_process
+
+    async def hold_first_write(data: dict) -> None:
+        writing.set()
+        await queued.wait()
+        await save(data)
+
+    async def mark_queued(name, *args, **kwargs):
+        queued.set()
+        return await process(name, *args, **kwargs)
+
+    respond(older, 5)
+    with (
+        patch.object(tracker._store, "async_save", hold_first_write),
+        patch.object(tracker, "async_process", mark_queued),
+    ):
+        try:
+            async with asyncio.timeout(5):
+                await hass.async_start()
+                await writing.wait()
+                await coordinator.async_refresh()
+                await hass.async_block_till_done(wait_background_tasks=True)
+        finally:
+            queued.set()
+            writing.set()
+
+    assert [row["source"] for row in observed[:2]] == [other, source]
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}_{entry.entry_id}_{source}"
+    )
+    assert (
+        entity_id
+        and hass.states.get(entity_id).attributes["latest"]["headline"] == "Current"
+    )
+    saved = hass_storage[_history_key(entry)]["data"][source]["items"]
+    assert saved == {"1": observed[1]["revision"]}
+    respond(current, 10)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert [row["reason"] for row in observed] == ["new", "new"]

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from functools import partial
 import logging
 import re
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -32,6 +32,7 @@ from .runtime_data import EntryGuard
 
 ContentSource = Literal["news", "notices"]
 ContentItem = NewsItem | NoticeItem
+_Item = TypeVar("_Item", NewsItem, NoticeItem)
 ContentDelivery = Callable[[], asyncio.Task[None] | None]
 _VERSION = 2
 _HISTORY = f"{DOMAIN}_content_history"
@@ -235,17 +236,25 @@ class ContentEventTracker:
     async def async_process(
         self,
         source: ContentSource,
-        items: tuple[ContentItem, ...],
+        items: tuple[_Item, ...],
         *,
         scope: str,
         unfiltered_ids: frozenset[str] = frozenset(),
-        commit: CALLBACK_TYPE | None = None,
+        edits: ContentEdits[_Item] | None = None,
+        matches: Callable[[_Item], bool] | None = None,
         after_listeners: bool = False,
-    ) -> ContentDelivery | None:
-        """Wait for previous writes before publishing a new sensor result."""
+    ) -> tuple[tuple[_Item, ...], ContentDelivery | None]:
+        """Select one snapshot for both the sensor and its lifecycle events."""
         async with self._history.access():
+            # Startup may have accepted this source while the refresh waited
+            # for the other source's write. Compare against that latest edit.
+            commit = None
+            if edits is not None:
+                items, commit = edits.prepare(items, scope)
+            if matches is not None:
+                items = tuple(item for item in items if matches(item))
             if not self._active or self._hass.is_stopping:
-                return
+                return items, None
             if self._hass.state in (CoreState.not_running, CoreState.starting):
                 # Do not commit history before automations can observe the diff.
                 self._pending[source] = (items, scope, unfiltered_ids, commit)
@@ -253,7 +262,7 @@ class ContentEventTracker:
                     self._cancel_start = async_at_started(
                         self._hass, self._async_started
                     )
-                return
+                return items, None
             if self._hass.state is CoreState.running:
                 # A newer response can arrive as the started callback is scheduled.
                 self._pending.pop(source, None)
@@ -263,10 +272,10 @@ class ContentEventTracker:
                 if after_listeners:
                     # Core writes the returned data and notifies listeners in
                     # this same loop turn, before a queued poll can run.
-                    return partial(self._deliver, apply)
+                    return items, partial(self._deliver, apply)
                 apply()
                 await self._history.drain()
-        return None
+        return items, None
 
     def _deliver(self, apply: CALLBACK_TYPE) -> asyncio.Task[None] | None:
         """Commit synchronously after entity state writes, then drain independently."""
