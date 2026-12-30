@@ -530,3 +530,35 @@ async def test_unreadable_source_time_preserved(
     assert feed.entry.state is ConfigEntryState.SETUP_RETRY
     assert hass_storage[key] == original
     assert not feed.events
+
+
+@pytest.mark.parametrize("reload_entry", [False, True])
+async def test_canceled_future_alert_stays_closed(
+    vma_feed: VmaFeed, cap_alert: dict, freezer, reload_entry: bool
+) -> None:
+    """A later start cannot undo a cancellation after the default retention."""
+    feed = vma_feed
+    info = cap_alert["info"][0]
+    info["effective"] = "2026-12-02T11:00:00Z"
+    info["expires"] = "2026-12-03T11:00:00Z"
+    cancel = followup(cap_alert, "Cancel", "closed", "2026-12-01T10:01:00Z")
+    await feed.start(snapshot(cancel))
+    _assert_states(feed, "0", "off")
+    freezer.move_to("2026-12-01T10:06:00Z")
+    await feed.poll(snapshot(cap_alert, timestamp="2026-12-01T10:06:00Z"))
+    _assert_states(feed, "0", "off")
+    if reload_entry:
+        feed.http.clear_requests()
+        feed.http.get(feed.url, json=snapshot(timestamp="2026-12-01T10:06:00Z"))
+        assert await feed.hass.config_entries.async_reload(feed.entry.entry_id)
+        await feed.hass.async_block_till_done()
+        _assert_states(feed, "0", "off")
+    for now in ("2026-12-02T10:05:00Z", "2026-12-02T11:00:00Z", "2026-12-02T11:01:00Z"):
+        freezer.move_to(now)
+        await feed.poll(snapshot(cap_alert, timestamp=now))
+        assert not feed.events
+        _assert_states(feed, "0", "off")
+    freezer.move_to(info["expires"])
+    await feed.poll(snapshot(timestamp=info["expires"]))
+    assert not feed.coordinator._history.records
+    assert not feed.events
