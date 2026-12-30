@@ -733,12 +733,13 @@ function requireValid(value) {
 function validateTarget(target, legacyData = false) {
 	requireValid(record(target) && Object.keys(target).length > 0);
 	for (const [key, value] of Object.entries(target)) {
-		const ids = legacyData && key === "entity_id" && typeof value === "string" && value.includes(",") ? value.split(",").map((part) => part.trim()) : Array.isArray(value) ? value : [value];
+		const legacyEntity = legacyData && key === "entity_id";
+		const ids = legacyEntity && typeof value === "string" ? value.split(",").map((part) => part.trim()) : Array.isArray(value) ? value : [value];
 		if (key === "entity_id" && value === "all") {
 			requireValid(Object.keys(target).length === 1);
 			continue;
 		}
-		requireValid(targetKeys.includes(key) && ids.length && ids.every((id) => nonempty(id) && id === id.trim() && (key !== "entity_id" || entityId.test(id))));
+		requireValid(targetKeys.includes(key) && ids.length && ids.every((id) => nonempty(id) && id === id.trim() && (key !== "entity_id" || entityId.test(legacyEntity ? id.toLowerCase() : id))));
 	}
 }
 function confirmByDefault(action) {
