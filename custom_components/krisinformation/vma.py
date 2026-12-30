@@ -409,15 +409,18 @@ def resolve_incidents(
         key: row for key, row in future.items() if row["until"] > now.timestamp()
     }
     for message in deferred:
-        if incomplete and message["msgType"] != "Update":
+        incidents = set(message["incidents"].split())
+        # A shared replacement also covers temporarily hidden incidents.
+        # Ignore unrelated messages in a rejected response.
+        if incomplete and (
+            message["msgType"] != "Update" or incidents.isdisjoint(active_replacements)
+        ):
             continue
         sent = parse_time(message["sent"]).timestamp()
         until = retention_expiry(message)
         if until <= now.timestamp():
             continue
-        for incident in set(message["incidents"].split()):
-            if incomplete and incident not in active_replacements:
-                continue
+        for incident in incidents:
             # Incident tokens cannot contain whitespace. Equal send times
             # have the same retention cutoff, so keep only the longest one.
             key = f"{incident} {sent}"
