@@ -193,8 +193,8 @@ def validate_feed(payload: Any, now: datetime) -> tuple[datetime, list[dict]]:
         blocks = languages[key]
         order = sorted(blocks) if key in duplicated else blocks
         records.append({**alert, "info": [blocks[lang] for lang in order]})
-    # A tolerated clock skew must not lock out the next correctly dated poll.
-    return min(timestamp, now), records
+    # Keep SR's actual time so a small clock lead cannot hide a later regression.
+    return timestamp, records
 
 
 def multilingual_expiries(records: list[dict]) -> dict[str, float]:

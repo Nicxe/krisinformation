@@ -103,6 +103,9 @@ from .vma import (
 
 _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+_VMA_RECHECK_DELAY = 3
+_VMA_RECHECK_LAG = timedelta(seconds=3)
+_VMA_RECHECK_INTERVAL = timedelta(minutes=5)
 
 _EVENT_NAMES = {
     API_ENV_PRODUCTION: {
@@ -572,34 +575,34 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
     def _build_headers(self) -> Dict[str, str]:
         return {"User-Agent": self._user_agent, "Accept": "application/json"}
 
-    async def _async_update_data(self):
+    async def _async_fetch_snapshot(
+        self, *, recheck: bool = False
+    ) -> tuple[datetime, list[dict], dict[str, tuple]]:
+        """Validate one complete response without changing incidents or events."""
         self._entry_guard.ensure_current(self)
         self.retry.check()
         url, params = self._compose_url_and_params()
         headers = self._build_headers()
+        if recheck:
+            headers["Cache-Control"] = "no-cache"
+            self.retry.recheck_after = dt_util.utcnow() + _VMA_RECHECK_INTERVAL
+            self.health.older_snapshots.rechecks += 1
         self.health.attempt()
         try:
-            async with asyncio.timeout(DEFAULT_TIMEOUT_SECONDS):
-                async with self.session.get(
-                    url, params=params, headers=headers, allow_redirects=False
-                ) as response:
-                    self._entry_guard.ensure_current(self)
-                    self.health.observe_headers(response.headers)
-                    if response.status in (429, 503):
-                        self.health.failure(
-                            "rate_limited" if response.status == 429 else "unavailable"
-                        )
-                        raise self.retry.defer(
-                            response.status, response.headers.get("Retry-After")
-                        )
-                    data = await async_read_feed(response, vma=True)
-        except asyncio.TimeoutError:
-            self._entry_guard.ensure_current(self)
-            self.health.failure("timeout")
-            raise UpdateFailed(
-                f"VMA API request timed out after {DEFAULT_TIMEOUT_SECONDS} seconds"
-            ) from None
-        except UpdateFailed:
+            async with self.session.get(
+                url, params=params, headers=headers, allow_redirects=False
+            ) as response:
+                self._entry_guard.ensure_current(self)
+                self.health.observe_headers(response.headers)
+                if response.status in (429, 503):
+                    self.health.failure(
+                        "rate_limited" if response.status == 429 else "unavailable"
+                    )
+                    raise self.retry.defer(
+                        response.status, response.headers.get("Retry-After")
+                    )
+                data = await async_read_feed(response, vma=True)
+        except (TimeoutError, UpdateFailed):
             raise
         except (ClientResponseError, KrisinformationApiHttpError) as err:
             self._entry_guard.ensure_current(self)
@@ -618,11 +621,58 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             raise UpdateFailed("Invalid VMA response encoding") from None
 
         self._entry_guard.ensure_current(self)
+        timestamp, records = validate_feed(data, dt_util.utcnow())
+        return timestamp, records, snapshot_content(records)
+
+    def _can_recheck(self, records: list[dict], now: datetime) -> bool:
+        """Only retry an isolated regression following a successful regular poll."""
+        last = self.health.last_success_at
+        return (
+            self.last_update_success
+            and last is not None
+            and abs((now - last).total_seconds() - VMA_UPDATE_INTERVAL_SECONDS)
+            <= DEFAULT_TIMEOUT_SECONDS
+            and (self.retry.recheck_after is None or now >= self.retry.recheck_after)
+            and self._same_incidents(records, now)
+        )
+
+    async def _async_update_data(self):
+        rechecked = False
         try:
-            timestamp, records = validate_feed(data, dt_util.utcnow())
-            content = snapshot_content(records)
-            previous = self._history.source_time
+            # One deadline for both requests and the pause. The older response
+            # never reaches the event processor, even if confirmation fails.
+            async with asyncio.timeout(DEFAULT_TIMEOUT_SECONDS):
+                timestamp, records, content = await self._async_fetch_snapshot()
+                previous = self._history.source_time
+                now = dt_util.utcnow()
+                if (
+                    previous is not None
+                    and timestamp < previous <= now
+                    and previous - timestamp <= _VMA_RECHECK_LAG
+                    and content == self._source_content
+                    and self._can_recheck(records, now)
+                ):
+                    self.health.older(
+                        (previous - timestamp).total_seconds(), False, pending=True
+                    )
+                    await asyncio.sleep(_VMA_RECHECK_DELAY)
+                    timestamp, records, content = await self._async_fetch_snapshot(
+                        recheck=True
+                    )
+                    previous = self._history.source_time
+                    rechecked = True
             if previous is not None and timestamp < previous:
+                # Only a harmless clock correction can reuse the last result.
+                # Never advance events or move the saved SR time backwards.
+                if (
+                    not rechecked
+                    and timestamp >= now
+                    and content == self._source_content
+                    and self._same_incidents(records, now)
+                ):
+                    self.retry.success()
+                    self.health.success()
+                    return self.data
                 self.health.older(
                     (previous - timestamp).total_seconds(),
                     None
@@ -634,6 +684,12 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             result = self._process_snapshot(
                 normalized, retention=multilingual_expiries(records)
             )
+        except TimeoutError:
+            self._entry_guard.ensure_current(self)
+            self.health.failure("timeout")
+            raise UpdateFailed(
+                f"VMA API request timed out after {DEFAULT_TIMEOUT_SECONDS} seconds"
+            ) from None
         except InvalidFeed as err:
             self.health.failure("invalid_response")
             raise UpdateFailed(f"Invalid VMA response: {err}") from err
@@ -654,7 +710,25 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         self._entry_guard.ensure_current(self)
         self.retry.success()
         self.health.success()
+        if rechecked:
+            self.health.older_snapshots.confirmed += 1
         return result
+
+    def _same_incidents(self, records: list[dict], now: datetime) -> bool:
+        """Check time-dependent CAP validity without committing revision changes."""
+        selected = resolve_incidents(
+            self._normalize_data({"alerts": records}, self._get_language()),
+            self._get_filters()["statuses"],
+            now,
+            self._history.records.copy(),
+            set(),
+            retention=multilingual_expiries(records),
+        )
+        return {
+            key: msg["identifier"]
+            for key, msg in selected.items()
+            if not expired(msg, now)
+        } == {key: msg["identifier"] for key, msg in self._incident_state.items()}
 
     def _normalize_data(
         self, raw: Dict[str, Any], language: str

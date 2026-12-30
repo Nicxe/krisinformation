@@ -47,6 +47,7 @@ class RetryPolicy:
     deadline: datetime | None = None
     status: int | None = None
     _fallback: int = 0
+    recheck_after: datetime | None = None
 
     def _error(self, delay: int) -> UpdateFailed:
         message = f"HTTP {self.status}, retrying in {delay} seconds"

@@ -45,7 +45,23 @@ An update replaces the previous revision of its incident. `alerts[0]` has
 no guaranteed priority or recency. A cancellation never counts as active.
 The optional list of updates and cancellations is `messages`. The key stays
 present when the list is disabled. A failed poll never represents a zero.
-An older feed timestamp always fails, even when CAP data is unchanged.
+An older feed fails even with unchanged CAP data once the timestamp is in
+the past. SR can be up to a minute ahead of Home Assistant. During that
+skew, a correction at or ahead of the local time is accepted only for
+identical CAP data already seen in the same session and still resolving to
+the same incident revisions. It never emits events or lowers the stored SR
+time. A first poll after reload has no such comparison data.
+
+An isolated regression of up to three seconds can trigger one confirmation
+request after three seconds. Both requests share the ten-second timeout.
+This requires a successful poll 50 to 70 seconds earlier, unchanged CAP
+fields and the same effective incident revisions. The previous SR time
+must not be ahead of the local clock. A confirmation must be at least as
+recent as the accepted SR time and pass normal validation. A failure leaves
+both VMA entities unavailable. The five-minute limit on extra requests
+survives entry reloads within the same HA process, scoped by entry and
+environment. Existing retry deadlines still apply.
+
 The last accepted SR time is scoped by entry, environment and area. Reloading
 keeps that time in memory. An independent Home Assistant Store saves UTC
 times by hashed scope on the first accepted feed and on content changes.
