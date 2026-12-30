@@ -2,12 +2,87 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
+from pytest_homeassistant.common import async_fire_time_changed
 
-from .cap import VmaFeed, followup, snapshot
+from .cap import CAP_TIME, VmaFeed, followup, snapshot
+
+
+@pytest.mark.parametrize("offset", [-60, -2, -1, 0, 1, 2, 60, 60.001])
+async def test_exact_source_clock_boundary(
+    vma_feed: VmaFeed, cap_alert: dict, offset: float
+) -> None:
+    """Keep the offset instant, including a non-UTC representation of SR time."""
+    feed = vma_feed
+    await feed.start(snapshot(timestamp="2026-12-01T10:03:00Z"))
+    instant = datetime.fromisoformat(CAP_TIME) + timedelta(seconds=offset)
+    stamp = instant.astimezone(timezone(timedelta(hours=1))).isoformat()
+    await feed.poll(snapshot(cap_alert, timestamp=stamp))
+    if offset > 60:
+        assert feed.coordinator.health.error == "invalid_response"
+        assert not feed.events
+        assert feed.coordinator._history.source_time == datetime.fromisoformat(
+            "2026-12-01T10:03:00Z"
+        )
+        return
+    assert feed.coordinator._history.source_time == instant
+    assert [event.data["reason"] for event in feed.events] == ["new"]
+    await feed.poll(snapshot(cap_alert, timestamp=instant.isoformat()))
+    assert feed.coordinator.last_update_success
+    assert len(feed.events) == 1
+
+
+async def test_clock_correction_retries_the_original_checkpoint(
+    vma_feed: VmaFeed, cap_alert: dict
+) -> None:
+    """An accepted correction can retry storage but never commit the older time."""
+    feed = vma_feed
+    await feed.start(snapshot())
+    history = feed.coordinator._history
+    current = "2026-12-01T10:05:02Z"
+    with (
+        patch.object(history.store, "async_save", side_effect=OSError),
+        patch.object(history._time_store, "async_save", side_effect=OSError),
+    ):
+        await feed.poll(snapshot(cap_alert, timestamp=current))
+        async_fire_time_changed(feed.hass)
+        await feed.hass.async_block_till_done()
+    assert not history.source_time_storage_healthy
+    assert not history.revision_storage_healthy
+    await feed.poll(snapshot(cap_alert, timestamp="2026-12-01T10:05:01Z"))
+    async_fire_time_changed(feed.hass)
+    await feed.hass.async_block_till_done()
+    assert feed.coordinator.last_update_success
+    assert history.source_time_storage_healthy
+    assert history.revision_storage_healthy
+    assert history.source_time == datetime.fromisoformat(current)
+    clocks = await history._time_store.async_load()
+    assert datetime.fromisoformat(clocks[history._scope]) == history.source_time
+    assert (await history.store.async_load())[history._scope] == history.records
+    assert [event.data["reason"] for event in feed.events] == ["new"]
+    assert feed.coordinator.health.older_snapshots.rechecks == 0
+
+
+async def test_clock_correction_checks_other_languages(
+    vma_feed: VmaFeed, cap_alert: dict
+) -> None:
+    """A changed non-selected translation makes an older response ineligible."""
+    feed = vma_feed
+    other = {**cap_alert["info"][0], "language": "en-US"}
+    cap_alert["info"].append(other)
+    current = snapshot(cap_alert, timestamp="2026-12-01T10:05:02Z")
+    await feed.start(current)
+    other["description"] = "Changed translation"
+    await feed.poll(snapshot(cap_alert, timestamp="2026-12-01T10:05:01Z"))
+    assert feed.coordinator.health.error == "older_snapshot"
+    assert feed.coordinator.health.older_snapshots.last_content_changed is True
+    await feed.poll(current)
+    assert feed.coordinator.last_update_success
+    assert not feed.events
 
 
 async def _reject_then_recover(feed: VmaFeed, stale: dict, current: dict) -> None:

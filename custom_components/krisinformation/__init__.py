@@ -681,6 +681,11 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                     and content == self._source_content
                     and self._same_incidents(records, now)
                 ):
+                    # A correction counts as a successful poll. Retry any
+                    # failed checkpoints using only the accepted boundaries.
+                    self._history.remember_time(previous, content_changed=False)
+                    if not self._history.revision_storage_healthy:
+                        self._delivery = _VmaDelivery(self.data, ())
                     self.retry.success()
                     self.health.success()
                     return self.data
