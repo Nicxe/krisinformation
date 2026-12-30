@@ -92,13 +92,14 @@ from .helpers import (
     vma_device_identifier,
 )
 from .retry import remove_retries, source_retry
-from .revision_history import RevisionHistory
+from .revision_history import RevisionHistory, fallback_key
 from .runtime_data import EntryGuard, KrisinformationRuntimeData
 from .vma import (
     InvalidFeed,
     continuing_fallbacks,
     expired,
     multilingual_expiries,
+    parse_time,
     resolve_incidents,
     snapshot_content,
     validate_feed,
@@ -849,14 +850,59 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             or SEVERITY_ORDER.index(severity) >= SEVERITY_ORDER.index(minimum)
         )
 
+    def _initial_fallbacks(
+        self, records: list[dict], now: datetime
+    ) -> tuple[dict[str, dict], set[tuple[str, str]]]:
+        """Rebuild only matching fallback candidates from the first live response."""
+        candidates = {}
+        seen = set()
+        preferred = self._get_language()
+        for record in records:
+            if record["msgType"] not in {"Alert", "Update"}:
+                continue
+            matches = {}
+            for incident in record["incidents"].split():
+                row = self._history.records.get(incident)
+                if (
+                    not row
+                    or not isinstance(row.get("fallback"), str)
+                    or row["until"] <= now.timestamp()
+                    or row["id"] != record["identifier"]
+                    or row["kind"] != record["msgType"]
+                    or row["sent"] != parse_time(record["sent"]).timestamp()
+                ):
+                    continue
+                matches.setdefault(row["fallback"], []).append(incident)
+            if not matches:
+                continue
+            for block in record["info"]:
+                language = block["language"]
+                incidents = matches.get(fallback_key(preferred, language))
+                if not incidents:
+                    continue
+                (message,) = self._normalize_data({"alerts": [record]}, language)
+                for incident in incidents:
+                    candidates[incident] = {
+                        **message,
+                        "incident_id": incident,
+                        "environment": self.environment,
+                    }
+                    if self._history.records[incident].get("preferred_seen") is True:
+                        seen.add((incident, record["identifier"]))
+        return candidates, seen
+
     def _process_snapshot(
         self, messages: list[dict], *, records: list[dict] | None = None
     ) -> dict[str, list[dict]]:
         """Use the same revisions for states and events, before display filters."""
         filters = self._get_filters()
         now = dt_util.utcnow()
+        previous = self._fallbacks
+        seen = set()
+        if not self._events_initialized:
+            previous, seen = self._initial_fallbacks(records or [], now)
         continuing = continuing_fallbacks(
-            records or [], self._fallbacks, filters["statuses"], now
+            records or [], previous, filters["statuses"], now
         )
         repeated_cancels: set[str] = set()
         current = resolve_incidents(
@@ -870,6 +916,8 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             retention=multilingual_expiries(records or []),
         )
         expired_ids = {key for key, message in current.items() if expired(message, now)}
+        if seen:
+            self._selected_languages = {pair for pair in seen if pair[0] in continuing}
         for key in expired_ids:
             del current[key]
         active = []
@@ -948,6 +996,9 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             (incident, message["identifier"]) for incident, message in present.items()
         )
         self._selected_languages.update(selected)
+        self._history.remember_fallbacks(
+            self._get_language(), self._fallbacks, self._selected_languages
+        )
         if not self._events_initialized:
             self._events_initialized = True
             return

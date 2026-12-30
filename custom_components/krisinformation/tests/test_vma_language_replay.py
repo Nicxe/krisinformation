@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.storage import Store
 
 from custom_components.krisinformation.const import DOMAIN
 
@@ -62,8 +65,14 @@ async def test_translation_replay(
         _assert_display(feed, "en-US" if message is english else None)
     assert [event.data["reason"] for event in feed.events] == ["new"]
     assert feed.events[0].data["info"]["language"] == "en-US"
+    await _assert_translation_once(feed, cap_alert, freezer, field)
 
-    # Swedish becomes eligible at its start or after a corrected end time.
+
+async def _assert_translation_once(
+    feed: VmaFeed, cap_alert: dict, freezer, field: str
+) -> None:
+    """Swedish becomes eligible at its start or after a corrected end time."""
+    english, both = _variants(cap_alert, field)
     freezer.move_to(_START)
     eligible = {**cap_alert, "info": [*english["info"], *cap_alert["info"]]}
     if field == "effective":
@@ -72,10 +81,97 @@ async def test_translation_replay(
         await feed.poll(snapshot(message, timestamp=_START))
         _assert_display(feed, "en-US" if message is english else "sv-SE")
     initial, translation = feed.events
+    assert initial.data["reason"] == "new"
+    assert initial.data["info"]["language"] == "en-US"
     assert translation.data["reason"] == "translated"
     assert translation.data["confirmed"] is True
     assert translation.data["info"]["language"] == "sv-SE"
     assert translation.data["revision"] != initial.data["revision"]
+
+
+async def _restart(feed: VmaFeed, response: dict, cold: bool) -> None:
+    """Keep the mock Store but discard in-memory revision history on cold starts."""
+    hass = feed.hass
+    entry_id = feed.entry.entry_id
+    feed.http.clear_requests()
+    feed.http.get(feed.url, json=response)
+    if cold:
+        assert await hass.config_entries.async_unload(entry_id)
+        await hass.async_block_till_done()
+        hass.data.pop(f"{DOMAIN}_vma_history")
+        assert await hass.config_entries.async_setup(entry_id)
+    else:
+        assert await hass.config_entries.async_reload(entry_id)
+    await hass.async_block_till_done()
+    assert feed.http.call_count == 1
+
+
+@pytest.mark.parametrize("cold", [False, True], ids=["reload", "cold"])
+@pytest.mark.parametrize("field", ["effective", "expires"])
+@pytest.mark.parametrize("hidden_at", ["before_reload", "first_poll", "after_reload"])
+async def test_delivered_fallback_survives_reload(
+    feed: VmaFeed,
+    cap_alert: dict,
+    freezer,
+    hass_storage: dict,
+    cold: bool,
+    field: str,
+    hidden_at: str,
+) -> None:
+    """A continuous English revision can be hidden on either side of a reload."""
+    english, both = _variants(cap_alert, field)
+    await feed.start(snapshot())
+    await feed.poll(snapshot(english))
+    _assert_display(feed, "en-US")
+    now = "2026-12-01T10:06:00Z"
+    freezer.move_to(now)
+    if hidden_at == "before_reload":
+        await feed.poll(snapshot(both, timestamp=now))
+        _assert_display(feed, None)
+    assert feed.coordinator._history.store.key in hass_storage
+    first = english if hidden_at == "after_reload" else both
+    await _restart(feed, snapshot(first, timestamp=now), cold)
+    _assert_display(feed, "en-US" if first is english else None)
+    for message in (both, english, both, english):
+        await feed.poll(snapshot(message, timestamp=now))
+        _assert_display(feed, "en-US" if message is english else None)
+    assert [event.data["reason"] for event in feed.events] == ["new"]
+    await _assert_translation_once(feed, cap_alert, freezer, field)
+
+
+@pytest.mark.parametrize("cold", [False, True], ids=["reload", "cold"])
+@pytest.mark.parametrize("field", ["effective", "expires"])
+@pytest.mark.parametrize("prior", ["never_selected", "genuine_gap"])
+async def test_hidden_baseline_cannot_suppress_first_delivery(
+    feed: VmaFeed,
+    cap_alert: dict,
+    freezer,
+    hass_storage: dict,
+    cold: bool,
+    field: str,
+    prior: str,
+) -> None:
+    """A retained revision alone is not evidence of continuous delivery."""
+    english, both = _variants(cap_alert, field)
+    await feed.start(snapshot())
+    now = "2026-12-01T10:06:00Z"
+    freezer.move_to(now)
+    expected = []
+    if prior == "genuine_gap":
+        await feed.poll(snapshot(english, timestamp=now))
+        await feed.poll(snapshot(both, timestamp=now))
+        await feed.poll(snapshot(timestamp=now))
+        expected = ["new", "missing"]
+    else:
+        await feed.poll(snapshot(both, timestamp=now))
+    _assert_display(feed, None)
+    assert feed.coordinator._history.store.key in hass_storage
+    await _restart(feed, snapshot(both, timestamp=now), cold)
+    _assert_display(feed, None)
+    assert [e.data["reason"] for e in feed.events] == expected
+    await feed.poll(snapshot(english, timestamp=now))
+    _assert_display(feed, "en-US")
+    assert [e.data["reason"] for e in feed.events] == [*expected, "new"]
 
 
 async def test_hidden_language_then_genuine_gap(feed: VmaFeed, cap_alert: dict) -> None:
@@ -176,3 +272,79 @@ async def test_fallback_continues_after_translation(
     await feed.poll(snapshot(english, timestamp=now))
     _assert_display(feed, "en-US")
     assert [event.data["reason"] for event in feed.events] == ["new", "translated"]
+
+
+@pytest.mark.parametrize("cold", [False, True])
+async def test_seen_translation_stays_silent_after_reload(
+    feed: VmaFeed, cap_alert: dict, freezer, hass_storage: dict, cold: bool
+) -> None:
+    english, both = _variants(cap_alert, "expires")
+    await feed.start(snapshot())
+    await feed.poll(snapshot(english))
+    await feed.poll(snapshot(both))
+    _assert_display(feed, "sv-SE")
+    now = "2026-12-01T10:06:00Z"
+    freezer.move_to(now)
+    await _restart(feed, snapshot(both, timestamp=now), cold)
+    _assert_display(feed, None)
+    await feed.poll(snapshot(english, timestamp=now))
+    _assert_display(feed, "en-US")
+    corrected = {**cap_alert, "info": [*english["info"], *cap_alert["info"]]}
+    await feed.poll(snapshot(corrected, timestamp=now))
+    _assert_display(feed, "sv-SE")
+    assert [event.data["reason"] for event in feed.events] == ["new", "translated"]
+    stored = str(hass_storage[feed.coordinator._history.store.key])
+    assert "Example." not in stored and "en-US" not in stored and "sv-SE" not in stored
+
+
+@pytest.mark.parametrize(
+    "change", ["legacy", "bad_marker", "other_language", "later_sent"]
+)
+async def test_only_exact_fallback_continues(
+    feed: VmaFeed, cap_alert: dict, hass_storage: dict, change: str
+) -> None:
+    """Unrelated checkpoints cannot suppress a first valid English alert."""
+    english, both = _variants(cap_alert)
+    await feed.start(snapshot(english))
+    history = feed.coordinator._history
+    if change in {"legacy", "bad_marker"}:
+        groups = hass_storage[history.store.key]["data"]
+        row = groups[history._scope]["incident-a"]
+        if change == "legacy":
+            row.pop("fallback")
+            row.pop("preferred_seen")
+        else:
+            row["fallback"] = []
+    elif change == "other_language":
+        french = {**english["info"][0], "language": "fr-FR"}
+        both = {**both, "info": [french, both["info"][1]]}
+    else:
+        both["sent"] = english["sent"] = "2026-12-01T10:04:00Z"
+    await _restart(feed, snapshot(both), True)
+    _assert_display(feed, None)
+    await feed.poll(snapshot(english))
+    _assert_display(feed, "en-US")
+    assert [event.data["reason"] for event in feed.events] == ["new"]
+
+
+async def test_fallback_survives_write_failure_in_same_process(
+    feed: VmaFeed, cap_alert: dict
+) -> None:
+    english, both = _variants(cap_alert)
+    await feed.start(snapshot())
+    key = feed.coordinator._history.store.key
+    original = Store.async_save
+
+    async def write(store, data):
+        if store.key == key:
+            raise OSError
+        await original(store, data)
+
+    with patch.object(Store, "async_save", write):
+        await feed.poll(snapshot(english))
+        assert not feed.coordinator._history.revision_storage_healthy
+        await _restart(feed, snapshot(both), False)
+        _assert_display(feed, None)
+    await feed.poll(snapshot(english))
+    _assert_display(feed, "en-US")
+    assert [event.data["reason"] for event in feed.events] == ["new"]
