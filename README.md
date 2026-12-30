@@ -202,7 +202,12 @@ Leave out `target` when the IDs are in the service data. Empty entries,
 mixing `all` with individual IDs and unsupported `target.exclude` settings
 block the entire action.
 
-An empty `target: {}` is accepted only for a known service that needs no target and has no destination in its data. If a legacy action specifies an entity in `service_data`, omit the empty `target` field.
+Home Assistant's editor can save an empty `target: {}` for a service that
+has no target. The card checks the service description before accepting it.
+If the service requires `data.entity_id`, as `homeassistant.update_entity`
+does, a `perform-action` can include one entity ID or a list of IDs there.
+Other destinations in the data block the call when `target: {}` is present.
+For legacy `service_data.entity_id`, omit the empty `target` field.
 
 ```yaml
 tap_action:

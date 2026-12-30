@@ -784,11 +784,15 @@ function serviceCall(hass, action) {
 	const target = action.target && Object.keys(action.target).length ? action.target : void 0;
 	const description = hass.services?.[domain]?.[service];
 	const embedded = Object.fromEntries(Object.entries(data).filter(([key]) => targetKeys.includes(key)));
-	if ("target" in action && !target) requireValid(Object.getPrototypeOf(action.target) === Object.prototype && record(description) && !description.target && !Object.keys(embedded).length);
+	const destinations = Object.keys(embedded);
+	if ("target" in action && !target) {
+		requireValid(Object.getPrototypeOf(action.target) === Object.prototype && record(description) && !description.target);
+		if (destinations.length) requireValid(action.action === "perform-action" && "data" in action && !("target" in description) && description.fields?.entity_id?.required === true && destinations.length === 1 && destinations[0] === "entity_id" && embedded.entity_id !== "all");
+	}
 	if (target) {
 		validateTarget(target);
-		requireValid(Object.keys(embedded).length === 0);
-	} else if (Object.keys(embedded).length) validateTarget(embedded, action.action === "call-service" && "service_data" in action);
+		requireValid(destinations.length === 0);
+	} else if (destinations.length) validateTarget(embedded, action.action === "call-service" && "service_data" in action);
 	else requireValid(record(description) && !description.target);
 	if (!description?.target) {
 		for (const key of targetKeys) if (description?.fields?.[key]?.required) requireValid(target?.[key] ?? embedded[key]);

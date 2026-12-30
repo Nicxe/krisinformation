@@ -220,6 +220,29 @@ for (const entity_id of [' Light.Hall ', 'Light.Hall, LIGHT.Desk', Object.freeze
   assert.deepEqual(legacyCalls.pop(), ['light', 'turn_on', service_data, undefined]);
 }
 
+const updateCard = new Card();
+const updateCalls = [];
+const editorData = Object.freeze({ entity_id: Object.freeze(['sensor.vma']) });
+const editorAction = Object.freeze({
+  action: 'perform-action', perform_action: 'homeassistant.update_entity',
+  data: editorData, target: Object.freeze({}), confirmation: false,
+});
+updateCard.setConfig({ entity: 'sensor.vma', tap_action: editorAction });
+const requiredField = { fields: { entity_id: { required: true } } };
+for (const description of [
+  undefined, {}, { fields: { entity_id: {} } },
+  { ...requiredField, target: {} }, { ...requiredField, target: null }, requiredField,
+]) {
+  updateCard.hass = {
+    ...card.hass,
+    services: { homeassistant: { update_entity: description } },
+    callService: async (...args) => { updateCalls.push(args); },
+  };
+  await updateCard._activate('tap', updateCard._visibleAlerts()[0]);
+  assert.equal(updateCalls.length, description === requiredField ? 1 : 0);
+}
+assert.deepEqual(updateCalls, [['homeassistant', 'update_entity', editorData, undefined]]);
+
 const priorityEditor = new Editor();
 priorityEditor.hass = card.hass;
 const savedOrder = Object.freeze({

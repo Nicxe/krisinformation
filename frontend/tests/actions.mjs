@@ -28,7 +28,7 @@ await withCardBrowser(async (page) => {
       light: { turn_on: { target: {} }, turn_off: { target: {} } },
       script: { fake_evening: { fields: {} } },
       persistent_notification: { create: { fields: { message: { required: true } } } },
-      homeassistant: { update_entity: { fields: { entity_id: { required: true } } } },
+      homeassistant: { update_entity: { fields: { entity_id: { required: true, selector: { entity: { multiple: true } } } } } },
     };
     const card = await mountCard(page, { ...combinedConfig, ...actions }, hass);
     await card.evaluate((element, deny) => {
@@ -123,6 +123,7 @@ await withCardBrowser(async (page) => {
     [{ action: 'perform-action', perform_action: 'persistent_notification.create', data: message, target: {}, confirmation: false },
       ['persistent_notification', 'create', message, undefined]],
     [{ ...update, data: entity }, ['homeassistant', 'update_entity', entity, undefined]],
+    [{ ...update, data: entity, target: {} }, ['homeassistant', 'update_entity', entity, undefined]],
   ]) {
     await mount({ tap_action: action });
     await tap();
@@ -170,6 +171,42 @@ await withCardBrowser(async (page) => {
     assert.equal(dialogs.length, count + 2);
     assert.deepEqual(await calls(), [expected]);
   }
+  // HA's action editor writes an empty target even when the service
+  // requires entity IDs in data. Replay the form, save, reopen and rename.
+  const nativeUpdate = {
+    action: 'perform-action', perform_action: 'homeassistant.update_entity',
+    target: {}, data: { entity_id: [combinedConfig.entity] },
+  };
+  const edit = (config, name, value) => page.evaluate(async ({ tag, config, hass, name, value }) => {
+    const editor = await customElements.get(tag).getConfigElement();
+    editor.setConfig(config);
+    editor.hass = hass;
+    document.body.replaceChildren(editor);
+    await editor.updateComplete;
+    const form = [...editor.shadowRoot.querySelectorAll('ha-form')]
+      .find((candidate) => candidate.schema.some((field) => field.name === name));
+    let updated;
+    editor.addEventListener('config-changed', (event) => { updated = event.detail.config; });
+    form.dispatchEvent(new CustomEvent('value-changed', { detail: { value: { ...form.data, [name]: value } } }));
+    await editor.updateComplete;
+    return updated;
+  }, { tag, config, hass: sampleHass(), name, value });
+  const written = await edit(combinedConfig, 'tap_action', nativeUpdate);
+  const reopened = await edit(written, 'title', 'Reopened');
+  assert.deepEqual(reopened, { ...combinedConfig, tap_action: nativeUpdate, title: 'Reopened' });
+  const nativeCard = await mount(reopened);
+  const beforeUpdate = dialogs.length;
+  accept = false;
+  await tap();
+  assert.deepEqual(await calls(), []);
+  assert.equal(dialogs.length, beforeUpdate + 1);
+  assert.match(dialogs.at(-1)[1], /homeassistant\.update_entity/);
+  accept = true;
+  await tap();
+  assert.equal(dialogs.length, beforeUpdate + 2);
+  assert.deepEqual(await calls(), [['homeassistant', 'update_entity', nativeUpdate.data, undefined]]);
+  assert.equal(await nativeCard.getByRole('alert').count(), 0);
+
   // 2.6.0 ignored these saved actions. Named scripts can run without a target.
   const script = { action: 'perform-action', perform_action: 'script.fake_evening' };
   const scriptCall = ['script', 'fake_evening', {}, undefined];
@@ -244,7 +281,14 @@ await withCardBrowser(async (page) => {
     { ...modern, service_data: { brightness_pct: 75 } },
     { ...modern, target: {} },
     { ...legacy, service_data, target: {} },
-    { ...update, data: entity, target: {} },
+    { ...update, data: { entity_id: 'all' }, target: {} },
+    { ...update, data: { entity_id: [] }, target: {} },
+    { ...update, data: { entity_id: ['sensor.vma', 'invalid'] }, target: {} },
+    { ...update, data: { ...entity, device_id: 'another' }, target: {} },
+    { ...update, service_data: entity, target: {} },
+    { action: 'call-service', service: update.perform_action, service_data: entity, target: {} },
+    { ...update, perform_action: 'script.fake_evening', data: entity, target: {} },
+    { ...update, perform_action: 'light.turn_on', data: entity, target: {} },
     { ...modern, perform_action: 'unknown.do_something', target: {} },
     { ...modern, perform_action: 'unknown.do_something', data: entity, target: {} },
     { ...legacy, service_data, target: null },
