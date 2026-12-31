@@ -120,7 +120,9 @@ jobs:
           npm --prefix frontend audit --package-lock-only --include=dev --ignore-scripts --audit-level=high
 
       - name: Check both release formats without publishing
-        run: node scripts/test_release_prepare.mjs
+        run: |
+          node scripts/test_release_prepare.mjs
+          node --test .github/scripts/*.test.cjs
 
       - name: Lint workflows and exercise branch synchronization offline
         run: |
