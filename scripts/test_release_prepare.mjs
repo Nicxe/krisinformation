@@ -17,7 +17,7 @@ try {
   assert.ok(plugin('@semantic-release/github').draftRelease);
   assert.equal(plugin('@semantic-release/npm'), undefined);
   const exec = plugin('@semantic-release/exec');
-  assert.ok(exec.successCmd, 'preserve the existing notification hook');
+  assert.equal(exec.successCmd, undefined, 'notifications run only after publication');
   const manifest = join(cwd, component, 'manifest.json');
   const original = await readFile(manifest);
   for (const version of ['3.0.0-beta.1', '3.0.0']) {
