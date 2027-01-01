@@ -1,4 +1,5 @@
 {
+  "timestamp": "2024-01-15T16:00:00+01:00",
   "alerts": [
     {
       "identifier": "alert-extreme-001",
@@ -10,16 +11,21 @@
       "info": [
         {
           "language": "sv-SE",
-          "category": "Met",
+          "category": [
+            "Met"
+          ],
           "event": "Extrem vädervarning",
           "severity": "Extreme",
           "urgency": "Immediate",
           "certainty": "Observed",
           "expires": "2099-01-16T12:00:00+01:00",
           "headline": "Extrem storm varning",
-          "description": "Mycket kraftig storm väntas."
+          "description": "Mycket kraftig storm väntas.",
+          "senderName": "Exempelmyndigheten",
+          "area": null
         }
-      ]
+      ],
+      "incidents": "incident-001"
     },
     {
       "identifier": "alert-severe-002",
@@ -31,16 +37,21 @@
       "info": [
         {
           "language": "sv-SE",
-          "category": "Safety",
+          "category": [
+            "Safety"
+          ],
           "event": "Allvarlig varning",
           "severity": "Severe",
           "urgency": "Expected",
           "certainty": "Likely",
           "expires": "2099-01-16T11:00:00+01:00",
           "headline": "Allvarlig händelse",
-          "description": "Allvarlig händelse pågår."
+          "description": "Allvarlig händelse pågår.",
+          "senderName": "Exempelmyndigheten",
+          "area": null
         }
-      ]
+      ],
+      "incidents": "incident-002"
     },
     {
       "identifier": "alert-moderate-003",
@@ -52,16 +63,21 @@
       "info": [
         {
           "language": "sv-SE",
-          "category": "Health",
+          "category": [
+            "Health"
+          ],
           "event": "Måttlig varning",
           "severity": "Moderate",
           "urgency": "Future",
           "certainty": "Possible",
           "expires": "2099-01-16T10:00:00+01:00",
           "headline": "Måttlig hälsovarning",
-          "description": "Måttlig påverkan förväntad."
+          "description": "Måttlig påverkan förväntad.",
+          "senderName": "Exempelmyndigheten",
+          "area": null
         }
-      ]
+      ],
+      "incidents": "incident-003"
     },
     {
       "identifier": "alert-minor-004",
@@ -73,16 +89,21 @@
       "info": [
         {
           "language": "sv-SE",
-          "category": "Other",
+          "category": [
+            "Other"
+          ],
           "event": "Mindre varning",
           "severity": "Minor",
           "urgency": "Unknown",
           "certainty": "Unknown",
           "expires": "2099-01-16T09:00:00+01:00",
           "headline": "Mindre händelse",
-          "description": "Mindre störning rapporterad."
+          "description": "Mindre störning rapporterad.",
+          "senderName": "Exempelmyndigheten",
+          "area": null
         }
-      ]
+      ],
+      "incidents": "incident-004"
     }
   ]
 }

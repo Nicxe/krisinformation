@@ -44,7 +44,6 @@ MUNICIPALITY_DEFAULT = "Hela Sverige"
 LANGUAGE_DEFAULT = "sv-SE"
 UPDATE_INTERVAL_DEFAULT_SECONDS = 300
 VMA_UPDATE_INTERVAL_SECONDS = 60
-VMA_MAX_BACKOFF_SECONDS = 900
 NEWS_UPDATE_INTERVAL_SECONDS = 600
 NOTICES_UPDATE_INTERVAL_SECONDS = 300
 NEWS_DEFAULT_DAYS = 7
@@ -91,6 +90,15 @@ INTEGRATION_VERSION = _load_manifest_version()
 EVENT_NEW_ALERT = f"{DOMAIN}_new_alert"
 EVENT_UPDATED_ALERT = f"{DOMAIN}_updated_alert"
 EVENT_CANCELED_ALERT = f"{DOMAIN}_canceled_alert"
+EVENT_TEST_NEW_ALERT = f"{DOMAIN}_test_new_alert"
+EVENT_TEST_UPDATED_ALERT = f"{DOMAIN}_test_updated_alert"
+EVENT_TEST_CANCELED_ALERT = f"{DOMAIN}_test_canceled_alert"
+EVENT_MISSING_ALERT = f"{DOMAIN}_missing_alert"
+EVENT_EXPIRED_ALERT = f"{DOMAIN}_expired_alert"
+EVENT_TRANSLATED_ALERT = f"{DOMAIN}_translated_alert"
+EVENT_TEST_MISSING_ALERT = f"{DOMAIN}_test_missing_alert"
+EVENT_TEST_EXPIRED_ALERT = f"{DOMAIN}_test_expired_alert"
+EVENT_TEST_TRANSLATED_ALERT = f"{DOMAIN}_test_translated_alert"
 EVENT_NEW_NEWS = f"{DOMAIN}_new_news"
 EVENT_UPDATED_NEWS = f"{DOMAIN}_updated_news"
 EVENT_REMOVED_NEWS = f"{DOMAIN}_removed_news"
@@ -107,7 +115,7 @@ CONTENT_DEVICE_MODEL = "Krisinformation API v3"
 # Severity ordering for filtering/aggregation
 SEVERITY_ORDER = ["Minor", "Moderate", "Severe", "Extreme"]
 VMA_PRODUCTION_STATUSES = frozenset({"Actual"})
-VMA_TEST_STATUSES = frozenset({"Actual", "Exercise", "Test"})
+VMA_TEST_STATUSES = frozenset({"Actual", "Exercise"})
 
 __all__ = [
     "COUNTY_MAPPING",

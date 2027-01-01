@@ -17,6 +17,24 @@ def _api_value(value: dict[str, Any], key: str, default: Any = None) -> Any:
     return value.get(camel_key, value.get(key, default))
 
 
+def _test_flag(value: dict[str, Any]) -> bool:
+    """An ambiguous or malformed test marker cannot identify a public article."""
+    flags = set()
+    for field in ("isTest", "IsTest"):
+        if field not in value:
+            continue
+        flag = value[field]
+        if isinstance(flag, bool):
+            flags.add(flag)
+        elif isinstance(flag, str) and flag.strip().lower() in {"true", "false"}:
+            flags.add(flag.strip().lower() == "true")
+        else:
+            raise ValueError("Invalid news test flag")
+    if len(flags) > 1:
+        raise ValueError("Conflicting news test flags")
+    return True in flags
+
+
 class _TextExtractor(HTMLParser):
     """Extract safe, readable text from API-provided HTML."""
 
@@ -60,20 +78,46 @@ def _optional_int(value: Any) -> int | None:
         return None
 
 
+def _identity(value: dict[str, Any], key: str) -> tuple[str, int | None]:
+    """Validate identities before conversion, including legacy numeric fields."""
+    identifier = _api_value(value, key)
+    content_id = _api_value(value, "ContentId")
+    if isinstance(content_id, str) and re.fullmatch(r"[+-]?[0-9]+", content_id.strip()):
+        content_id = int(content_id)
+    if content_id is not None and type(content_id) is not int:
+        raise ValueError("Invalid content ID")
+    if identifier is None:
+        return (str(content_id) if content_id is not None else ""), content_id
+    if type(identifier) not in (str, int) or not (text := _optional_text(identifier)):
+        raise ValueError("Invalid primary identifier")
+    return text, content_id
+
+
 def _parse_datetime(value: Any) -> datetime | None:
     if not value:
         return None
     try:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+
+
+def _edit_datetime(value: Any) -> datetime | None:
+    """Distinguish a missing optional time from an invalid editorial revision."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or (parsed := _parse_datetime(value)) is None:
+        raise ValueError("Invalid content revision time")
     return parsed
 
 
+def _display_time(value: datetime) -> datetime:
+    """Keep legacy sorting and attributes separate from revision evidence."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
 def _serialize_datetime(value: datetime | None) -> str | None:
-    return value.isoformat() if value else None
+    return _display_time(value).isoformat() if value else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,10 +147,20 @@ class ContentArea:
 
     @classmethod
     def from_api(cls, value: dict[str, Any]) -> ContentArea:
-        return cls(
-            type=_optional_text(_api_value(value, "Type")) or "",
-            description=_optional_text(_api_value(value, "Description")) or "",
-        )
+        kind = _api_value(value, "Type")
+        description = _api_value(value, "Description")
+        # v3 describes integer GeoType values but also sends named types.
+        if kind is not None and type(kind) not in (str, int):
+            raise ValueError("Invalid area type")
+        if description is not None and not isinstance(description, str):
+            raise ValueError("Invalid area description")
+        kind = _optional_text(kind) or ""
+        description = _optional_text(description) or ""
+        if not kind and description.casefold() != "sverige":
+            raise ValueError("Missing area type")
+        if kind.casefold() == "county" and not description:
+            raise ValueError("Missing county description")
+        return cls(type=kind, description=description)
 
     def as_dict(self) -> dict[str, str]:
         return {"type": self.type, "description": self.description}
@@ -144,9 +198,11 @@ def _links_from_api(value: Any) -> tuple[ContentLink, ...]:
 
 
 def _areas_from_api(value: Any) -> tuple[ContentArea, ...]:
-    if not isinstance(value, list):
+    if value is None:
         return ()
-    return tuple(ContentArea.from_api(item) for item in value if isinstance(item, dict))
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise ValueError("Invalid area list")
+    return tuple(ContentArea.from_api(item) for item in value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,11 +230,9 @@ class NewsItem:
 
     @classmethod
     def from_api(cls, value: dict[str, Any]) -> NewsItem:
-        content_id = _optional_int(_api_value(value, "ContentId"))
-        identifier = _optional_text(_api_value(value, "Identifier"))
+        identifier, content_id = _identity(value, "Identifier")
         return cls(
-            identifier=identifier
-            or (str(content_id) if content_id is not None else ""),
+            identifier=identifier,
             content_id=content_id,
             content_type=_optional_text(_api_value(value, "ContentTypeName")),
             headline=html_to_text(_api_value(value, "Headline")),
@@ -186,13 +240,13 @@ class NewsItem:
             body_text=html_to_text(_api_value(value, "BodyText")),
             push_message=_optional_text(_api_value(value, "PushMessage")),
             published=_parse_datetime(_api_value(value, "Published")),
-            updated=_parse_datetime(_api_value(value, "Updated")),
+            updated=_edit_datetime(_api_value(value, "Updated")),
             image_url=_optional_text(_api_value(value, "ImageLink")),
             web_url=_optional_text(_api_value(value, "Web")),
             language=_optional_text(_api_value(value, "Language")),
             event=_optional_text(_api_value(value, "Event")),
             sender_name=_optional_text(_api_value(value, "SenderName")),
-            is_test=bool(_api_value(value, "IsTest", False)),
+            is_test=_test_flag(value),
             push=bool(_api_value(value, "Push", False)),
             areas=_areas_from_api(_api_value(value, "Area")),
             links=_links_from_api(_api_value(value, "Links")),
@@ -200,9 +254,7 @@ class NewsItem:
 
     @property
     def sort_datetime(self) -> datetime:
-        return (
-            self.updated or self.published or datetime.min.replace(tzinfo=timezone.utc)
-        )
+        return _display_time(self.updated or self.published or datetime.min)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -252,11 +304,9 @@ class NoticeItem:
 
     @classmethod
     def from_api(cls, value: dict[str, Any]) -> NoticeItem:
-        content_id = _optional_int(_api_value(value, "ContentId"))
-        identifier = _optional_text(_api_value(value, "Id"))
+        identifier, content_id = _identity(value, "Id")
         return cls(
-            identifier=identifier
-            or (str(content_id) if content_id is not None else ""),
+            identifier=identifier,
             content_id=content_id,
             content_type=_optional_text(_api_value(value, "ContentTypeName")),
             notice_type=_optional_int(_api_value(value, "NoticeType")),
@@ -264,7 +314,7 @@ class NoticeItem:
             preamble=html_to_text(_api_value(value, "Preamble")),
             body_text=html_to_text(_api_value(value, "BodyText")),
             mobile_body=html_to_text(_api_value(value, "MobileBody")),
-            changed=_parse_datetime(_api_value(value, "ChangedDate")),
+            changed=_edit_datetime(_api_value(value, "ChangedDate")),
             image_url=_optional_text(_api_value(value, "ImageLink")),
             image_caption=_optional_text(_api_value(value, "ImageCaption")),
             video_url=_optional_text(_api_value(value, "VideoUrl")),
@@ -282,7 +332,7 @@ class NoticeItem:
 
     @property
     def sort_datetime(self) -> datetime:
-        return self.changed or datetime.min.replace(tzinfo=timezone.utc)
+        return _display_time(self.changed or datetime.min)
 
     @property
     def is_smhi_weather_warning(self) -> bool:

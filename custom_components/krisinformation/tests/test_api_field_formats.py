@@ -26,7 +26,11 @@ from custom_components.krisinformation.const import (
     KRISINFORMATION_NOTICES_URL,
     PRODUCTION_BASE_URL,
 )
-from custom_components.krisinformation.helpers import news_unique_id, notices_unique_id
+from custom_components.krisinformation.helpers import (
+    content_matches_geography,
+    news_unique_id,
+    notices_unique_id,
+)
 from custom_components.krisinformation.models import NewsItem, NoticeLayout
 
 from pytest_homeassistant.common import MockConfigEntry
@@ -311,6 +315,173 @@ async def test_content_id_zero_is_a_valid_identity_fallback(
     assert items[0].headline == "Content ID only"
 
 
+@pytest.mark.parametrize(
+    "source,field",
+    [("news", "Updated"), ("news", "Published"), ("notices", "ChangedDate")],
+)
+@pytest.mark.parametrize("reverse", [False, True], ids=["old-first", "new-first"])
+async def test_duplicate_content_uses_latest_revision_once(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    source: str,
+    field: str,
+    reverse: bool,
+) -> None:
+    """Compare instants across offsets, including when only ContentId identifies a row."""
+    earlier = load_fixture(f"krisinformation_{source}.json")[0]
+    if field == "Published":
+        earlier["Updated"] = None
+    earlier[field] = "2026-08-21T12:00:00+02:00"
+    latest = _camelcase({**earlier, field: "2026-08-21T10:01:00Z", "Headline": "Ny"})
+    zero = {"ContentId": 0, field: "2026-08-21T09:00:00Z", "Headline": "Äldre"}
+    newer_zero = _camelcase(
+        {**zero, field: "2026-08-21T09:30:00Z", "Headline": "Ny noll"}
+    )
+    payload = [earlier, zero, latest, newer_zero, deepcopy(latest)]
+    if reverse:
+        payload.reverse()
+    aioclient_mock.get(_SOURCE_URLS[source], json=payload)
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+
+    items = await getattr(client, f"async_get_{source}")(language="sv-SE")
+
+    expected_id = earlier["Identifier" if source == "news" else "Id"]
+    assert [(item.identifier, item.headline) for item in items] == [
+        (expected_id, "Ny"),
+        ("0", "Ny noll"),
+    ]
+
+
+@pytest.mark.parametrize("source", ["news", "notices"])
+async def test_identical_undated_content_counts_once(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, source: str
+) -> None:
+    """A missing timestamp does not make identical items ambiguous."""
+    item = {"ContentId": 0, "Headline": "Samma text"}
+    aioclient_mock.get(_SOURCE_URLS[source], json=[item, deepcopy(item)])
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+    (result,) = await getattr(client, f"async_get_{source}")(language="sv-SE")
+    assert result.identifier == "0"
+
+
+@pytest.mark.parametrize(
+    "source,field", [("news", "Updated"), ("notices", "ChangedDate")]
+)
+@pytest.mark.parametrize("conflict", ["same-instant", "one-undated", "both-undated"])
+async def test_ambiguous_revision_rejects_entire_collection(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    source: str,
+    field: str,
+    conflict: str,
+) -> None:
+    """A partial result or an arbitrary tie-break could hide a changed warning."""
+    valid = load_fixture(f"krisinformation_{source}.json")[0]
+    first = {"ContentId": 0, "Headline": "Första texten"}
+    second = {"ContentId": 0, "Headline": "Annan text"}
+    if conflict != "both-undated":
+        first[field] = "2026-08-21T12:00:00+02:00"
+    if conflict == "same-instant":
+        second[field] = "2026-08-21T10:00:00Z"
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+    for pair in ((first, second), (second, first)):
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(_SOURCE_URLS[source], json=[valid, *pair])
+        with pytest.raises(KrisinformationApiResponseError):
+            await getattr(client, f"async_get_{source}")(language="sv-SE")
+
+
+@pytest.mark.parametrize("camelcase", [False, True], ids=["legacy", "camelcase"])
+@pytest.mark.parametrize("include_test", [False, True])
+async def test_news_test_flags_are_checked_locally(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    camelcase: bool,
+    include_test: bool,
+) -> None:
+    """Apply the requested filter even when the API returns all test articles."""
+    payload = [
+        {"Identifier": "ordinary"},
+        {"Identifier": "public-bool", "IsTest": False},
+        {"Identifier": "public-text", "IsTest": "false"},
+        {"Identifier": "test-bool", "IsTest": True},
+        {"Identifier": "test-text", "IsTest": "true"},
+    ]
+    aioclient_mock.get(
+        KRISINFORMATION_NEWS_URL, json=_camelcase(payload) if camelcase else payload
+    )
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+    items = await client.async_get_news(language="sv-SE", include_test=include_test)
+    expected = {"ordinary": False, "public-bool": False, "public-text": False}
+    if include_test:
+        expected.update({"test-bool": True, "test-text": True})
+    assert {item.identifier for item in items} == expected.keys()
+    assert all(item.is_test is expected[item.identifier] for item in items)
+
+
+async def test_news_snapshot_identities_belong_to_one_valid_response(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Keep only observation IDs for tests, with no cross-request state."""
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+    public = {"Identifier": "public"}
+    exercise = {"Identifier": "exercise", "IsTest": True, "Headline": "Test message"}
+    aioclient_mock.get(KRISINFORMATION_NEWS_URL, json=[public, exercise, exercise])
+    snapshot = await client.async_get_news_snapshot(language="sv-SE")
+    assert snapshot.unfiltered_ids == frozenset({"public", "exercise"})
+    assert [item.identifier for item in snapshot.items] == ["public"]
+    assert "Test message" not in repr(snapshot)
+    assert aioclient_mock.call_count == 1
+    assert aioclient_mock.mock_calls[0][1].query["includeTest"] == "false"
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(
+        KRISINFORMATION_NEWS_URL, json=[public, {**public, "IsTest": True}]
+    )
+    with pytest.raises(KrisinformationApiResponseError):
+        await client.async_get_news_snapshot(language="sv-SE")
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(KRISINFORMATION_NEWS_URL, json=[])
+    empty = await client.async_get_news_snapshot(language="sv-SE")
+    assert not empty.items and not empty.unfiltered_ids
+    assert snapshot.unfiltered_ids == frozenset({"public", "exercise"})
+
+
+@pytest.mark.parametrize("field", ["IsTest", "isTest"])
+@pytest.mark.parametrize("value", [None, 0, {}, "unknown"])
+async def test_malformed_test_flag_rejects_news(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    field: str,
+    value: object,
+) -> None:
+    """Do not promote a malformed test flag to an ordinary public article."""
+    payload = [{"Identifier": "public"}, {"Identifier": "unknown", field: value}]
+    aioclient_mock.get(KRISINFORMATION_NEWS_URL, json=payload)
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+    for include_test in (False, True):
+        with pytest.raises(KrisinformationApiResponseError):
+            await client.async_get_news(language="sv-SE", include_test=include_test)
+
+
+@pytest.mark.parametrize("include_test", [False, True])
+async def test_mixed_test_and_public_revisions_are_always_ambiguous(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    include_test: bool,
+) -> None:
+    """Check identity conflicts before filtering tests or selecting a newer row."""
+    public = load_fixture("krisinformation_news.json")[0]
+    test = _camelcase({**public, "Updated": "2026-08-21T10:00:00Z", "IsTest": "true"})
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+    for pair in ((public, test), (test, public)):
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(KRISINFORMATION_NEWS_URL, json=list(pair))
+        with pytest.raises(KrisinformationApiResponseError):
+            await client.async_get_news(language="sv-SE", include_test=include_test)
+
+
 def test_camelcase_falsey_values_do_not_fall_back_to_legacy_fields() -> None:
     """Prefer present camelCase keys even when their values are falsey."""
     item = NewsItem.from_api(
@@ -332,3 +503,132 @@ def test_camelcase_falsey_values_do_not_fall_back_to_legacy_fields() -> None:
         {"rightAlignedIcon": False, "RightAlignedIcon": True}
     )
     assert layout.right_aligned_icon is False
+
+
+@pytest.mark.parametrize("source,key", [("news", "Identifier"), ("notices", "Id")])
+@pytest.mark.parametrize("camelcase", [False, True])
+@pytest.mark.parametrize(
+    "field,bad",
+    [
+        ("primary", True),
+        ("primary", ["abc"]),
+        ("primary", {"value": "abc"}),
+        ("primary", 12.5),
+        ("primary", "   "),
+        ("ContentId", False),
+        ("ContentId", [1]),
+        ("ContentId", 1.5),
+        ("ContentId", "1.5"),
+        ("Area", {}),
+        ("Area", "Stockholm"),
+        ("Area", [{}]),
+        ("Area", [None]),
+        ("Area", [{"Type": "County", "Description": " "}]),
+        ("Area", [{"Type": "County", "Description": None}]),
+        ("Area", [{"Type": "County", "Description": ["Sverige"]}]),
+        ("Area", [{"Type": True, "Description": "Sverige"}]),
+    ],
+)
+async def test_invalid_identity_or_area_rejects_complete_response(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    source: str,
+    key: str,
+    camelcase: bool,
+    field: str,
+    bad: Any,
+) -> None:
+    """Invalid primary fields must never silently use the backup identity."""
+    damaged = {key: "second", "ContentId": 2}
+    damaged[key if field == "primary" else field] = bad
+    payload = [{key: "first"}, damaged]
+    aioclient_mock.get(
+        _SOURCE_URLS[source], json=_camelcase(payload) if camelcase else payload
+    )
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+    with pytest.raises(KrisinformationApiResponseError):
+        await getattr(client, f"async_get_{source}")(language="sv-SE")
+
+
+@pytest.mark.parametrize("source,key", [("news", "Identifier"), ("notices", "Id")])
+@pytest.mark.parametrize("camelcase", [False, True])
+async def test_valid_id_and_geography_variants(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    source: str,
+    key: str,
+    camelcase: bool,
+) -> None:
+    """Keep earlier and current payload forms without coercing malformed rows."""
+    payload = [
+        {key: None, "ContentId": 0, "Area": None},
+        {key: "original", "Area": []},
+        {key: "unlocated"},
+        {key: "country", "Area": [{"Type": "Country", "Description": None}]},
+        {key: "national", "Area": [{"Description": "Sverige"}]},
+        {key: "numeric", "Area": [{"Type": 0, "Description": "Sverige"}]},
+        {key: "local", "Area": [{"Type": "County", "Description": "Stockholms län"}]},
+        {"ContentId": "71"},
+        {key: 72},
+    ]
+    aioclient_mock.get(
+        _SOURCE_URLS[source], json=_camelcase(payload) if camelcase else payload
+    )
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+    items = await getattr(client, f"async_get_{source}")(language="sv-SE")
+    by_id = {item.identifier: item for item in items}
+    assert set(by_id) == {
+        "0",
+        "original",
+        "unlocated",
+        "country",
+        "national",
+        "numeric",
+        "local",
+        "71",
+        "72",
+    }
+    for identifier in ("country", "national", "numeric"):
+        areas = by_id[identifier].areas
+        assert content_matches_geography(
+            areas, "Stockholm", include_national=True, include_unlocated=False
+        )
+        assert not content_matches_geography(
+            areas, "Stockholm", include_national=False, include_unlocated=True
+        )
+    for identifier in ("0", "unlocated", "original"):
+        assert not by_id[identifier].areas
+    assert by_id["numeric"].areas[0].type == "0"
+    assert by_id["local"].areas[0].description == "Stockholms län"
+
+
+@pytest.mark.parametrize(
+    "source,field", [("news", "Updated"), ("notices", "ChangedDate")]
+)
+@pytest.mark.parametrize("camelcase", [False, True])
+async def test_optional_edit_times_preserve_legacy_display(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    source: str,
+    field: str,
+    camelcase: bool,
+) -> None:
+    """Missing dates and supported times without an offset remain valid."""
+    rows = [
+        {"ContentId": 1},
+        {"ContentId": 2, field: None},
+        {"ContentId": 3, field: ""},
+        {"ContentId": 4, field: "2026-12-01T10:00:00"},
+    ]
+    aioclient_mock.get(
+        _SOURCE_URLS[source], json=_camelcase(rows) if camelcase else rows
+    )
+    client = KrisinformationApiClient(async_get_clientsession(hass))
+    items = await getattr(client, f"async_get_{source}")(language="sv-SE")
+    key = "updated" if source == "news" else "changed"
+    assert {item.identifier: item.as_dict()[key] for item in items} == {
+        "1": None,
+        "2": None,
+        "3": None,
+        "4": "2026-12-01T10:00:00+00:00",
+    }

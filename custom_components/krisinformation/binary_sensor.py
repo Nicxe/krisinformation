@@ -33,7 +33,7 @@ async def async_setup_entry(
 
 
 class KrisinformationActiveBinary(CoordinatorEntity, BinarySensorEntity):
-    _unrecorded_attributes = frozenset({"alerts"})
+    _unrecorded_attributes = frozenset({"alerts", "messages"})
 
     def __init__(self, entry_id: str, coordinator) -> None:
         super().__init__(coordinator)
@@ -67,7 +67,11 @@ class KrisinformationActiveBinary(CoordinatorEntity, BinarySensorEntity):
     def extra_state_attributes(self):
         data = self.coordinator.data or {}
         alerts = data.get("alerts") or []
-        return {"alerts": alerts}
+        return {
+            "alerts": alerts,
+            "messages": data.get("messages") or [],
+            "environment": self.coordinator.environment,
+        }
 
     @property
     def device_info(self):

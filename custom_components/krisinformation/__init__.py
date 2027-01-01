@@ -1,19 +1,30 @@
 import asyncio
+import inspect
 import logging
 import re
-from datetime import datetime, timedelta, timezone
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from aiohttp import ClientError, ClientResponseError
+from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import config_validation as cv
+from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import KrisinformationApiClient, integration_user_agent
+from .api import (
+    KrisinformationApiClient,
+    KrisinformationApiHttpError,
+    async_read_feed,
+    integration_user_agent,
+)
+from .card_health import async_card_health
 from .const import (
     ACTIVE_ONLY_DEFAULT,
     API_ENV_PRODUCTION,
@@ -36,8 +47,17 @@ from .const import (
     DEFAULT_TIMEOUT_SECONDS,
     DOMAIN,
     EVENT_CANCELED_ALERT,
+    EVENT_MISSING_ALERT,
+    EVENT_EXPIRED_ALERT,
+    EVENT_TRANSLATED_ALERT,
+    EVENT_TEST_MISSING_ALERT,
+    EVENT_TEST_EXPIRED_ALERT,
+    EVENT_TEST_TRANSLATED_ALERT,
     EVENT_NEW_ALERT,
     EVENT_UPDATED_ALERT,
+    EVENT_TEST_CANCELED_ALERT,
+    EVENT_TEST_NEW_ALERT,
+    EVENT_TEST_UPDATED_ALERT,
     INCLUDE_UPDATE_CANCEL_DEFAULT,
     INCLUDE_NATIONAL_DEFAULT,
     INCLUDE_NEWS_DEFAULT,
@@ -54,7 +74,6 @@ from .const import (
     SEVERITY_ORDER,
     TEST_BASE_URL,
     UPDATE_INTERVAL_DEFAULT_SECONDS,
-    VMA_MAX_BACKOFF_SECONDS,
     VMA_PRODUCTION_STATUSES,
     VMA_TEST_STATUSES,
     VMA_UPDATE_INTERVAL_SECONDS,
@@ -65,16 +84,55 @@ from .coordinator import (
 )
 from .event_tracker import ContentEventTracker
 from .frontend import async_setup_frontend
+from .health import VmaHealth
 from .helpers import (
     legacy_location_slug,
     vma_active_unique_id,
     vma_count_unique_id,
     vma_device_identifier,
 )
-from .runtime_data import KrisinformationRuntimeData
+from .retry import remove_retries, source_retry
+from .revision_history import RevisionHistory, fallback_key
+from .runtime_data import EntryGuard, KrisinformationRuntimeData
+from .vma import (
+    FutureReplacement,
+    InvalidFeed,
+    continuing_fallbacks,
+    expired,
+    multilingual_expiries,
+    parse_time,
+    resolve_incidents,
+    snapshot_content,
+    validate_feed,
+)
 
 _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+_VMA_RECHECK_DELAY = 3
+_VMA_RECHECK_LAG = timedelta(seconds=3)
+_VMA_RECHECK_INTERVAL = timedelta(minutes=5)
+_VMA_MAX_LAG = timedelta(seconds=6)
+_VMA_EMPTY_MAX_AGE = timedelta(seconds=150)
+_VMA_EMPTY_MAX_POLLS = 2
+
+_EVENT_NAMES = {
+    API_ENV_PRODUCTION: {
+        "new": EVENT_NEW_ALERT,
+        "updated": EVENT_UPDATED_ALERT,
+        "canceled": EVENT_CANCELED_ALERT,
+        "missing": EVENT_MISSING_ALERT,
+        "expired": EVENT_EXPIRED_ALERT,
+        "translated": EVENT_TRANSLATED_ALERT,
+    },
+    API_ENV_TEST: {
+        "new": EVENT_TEST_NEW_ALERT,
+        "updated": EVENT_TEST_UPDATED_ALERT,
+        "canceled": EVENT_TEST_CANCELED_ALERT,
+        "missing": EVENT_TEST_MISSING_ALERT,
+        "expired": EVENT_TEST_EXPIRED_ALERT,
+        "translated": EVENT_TEST_TRANSLATED_ALERT,
+    },
+}
 
 _RE_WHITESPACE = re.compile(r"\s+")
 
@@ -104,8 +162,69 @@ def _get_geocode(selected: Optional[str]) -> str:
     return MUNICIPALITY_MAPPING.get(selected, "")
 
 
+_REMINDER_FAILURES = f"{DOMAIN}_reminder_failures"
+
+
+@callback
+def _test_event_reminder(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Link the reminder to its entry without exporting a title or a location."""
+    failures = hass.data.setdefault(_REMINDER_FAILURES, set())
+    try:
+        # Core added the entry link in 2026.11. Never retry a TypeError
+        # from inside the registry as a second call with different arguments.
+        link = {}
+        if "config_entry_id" in inspect.signature(ir.async_create_issue).parameters:
+            link["config_entry_id"] = entry.entry_id
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            f"test_event_migration_{entry.entry_id}",
+            is_fixable=False,
+            is_persistent=True,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="test_event_migration",
+            **link,
+        )
+    except Exception as err:
+        if entry.entry_id not in failures:
+            _LOGGER.warning(
+                "Cannot create test event reminder (%s), will retry on reload",
+                type(err).__name__,
+            )
+            failures.add(entry.entry_id)
+        return False
+    failures.discard(entry.entry_id)
+    return True
+
+
+@callback
+def _remove_reminder(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Unlinked persistent issues on older Core must be removed explicitly."""
+    failures = hass.data.setdefault(_REMINDER_FAILURES, set())
+    try:
+        ir.async_delete_issue(hass, DOMAIN, f"test_event_migration_{entry.entry_id}")
+    except Exception as err:
+        if entry.entry_id not in failures:
+            _LOGGER.warning(
+                "Cannot remove test event reminder (%s)", type(err).__name__
+            )
+            failures.add(entry.entry_id)
+        return
+    failures.discard(entry.entry_id)
+
+
 async def async_setup(hass, config):
-    await async_setup_frontend(hass)
+    # Core exports all persistent issues for this domain, even for other entries.
+    registry = ir.async_get(hass)
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        issue = registry.async_get_issue(
+            DOMAIN, f"test_event_migration_{entry.entry_id}"
+        )
+        if issue and issue.translation_placeholders:
+            _test_event_reminder(hass, entry)
+    websocket_api.async_register_command(hass, async_card_health)
+    # Slow dashboard storage must not delay time-sensitive feed setup.
+    hass.async_create_task(async_setup_frontend(hass), "Install alert card")
     return True
 
 
@@ -115,16 +234,66 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     coordinator = KrisinformationDataUpdateCoordinator(
         hass, session, entry, timedelta(seconds=VMA_UPDATE_INTERVAL_SECONDS)
     )
-    await coordinator.async_config_entry_first_refresh()
+    if coordinator.environment == API_ENV_PRODUCTION:
+        _remove_reminder(hass, entry)
     api_client = KrisinformationApiClient(session)
-    event_tracker = ContentEventTracker(hass, entry.entry_id)
-    await event_tracker.async_load()
+    guard = EntryGuard(entry)
+    event_tracker = ContentEventTracker(hass, entry.entry_id, guard)
+    entry.async_on_unload(event_tracker.async_close)
     news_coordinator = KrisinformationNewsCoordinator(
         hass, api_client, entry, event_tracker
     )
     notices_coordinator = KrisinformationNoticesCoordinator(
         hass, api_client, entry, event_tracker
     )
+
+    async def first_refresh(source: DataUpdateCoordinator) -> None:
+        try:
+            await source.async_config_entry_first_refresh()
+        except ConfigEntryNotReady:
+            # One failed feed must not prevent setup of the other sources.
+            # Its first listener starts polling and the retry guard still applies.
+            return
+
+    async def prepare_content() -> None:
+        await event_tracker.async_load()
+        await asyncio.gather(
+            first_refresh(news_coordinator), first_refresh(notices_coordinator)
+        )
+
+    await asyncio.gather(first_refresh(coordinator), prepare_content())
+    if not guard.current:
+        # Core cleans up this attempt and retries with the final saved settings.
+        # Do not forward any platforms using a mix of old and new results.
+        raise ConfigEntryNotReady()
+    enabled: list[DataUpdateCoordinator] = [coordinator]
+    for key, default, source in (
+        (CONF_INCLUDE_NEWS, INCLUDE_NEWS_DEFAULT, news_coordinator),
+        (CONF_INCLUDE_NOTICES, INCLUDE_NOTICES_DEFAULT, notices_coordinator),
+    ):
+        if entry.options.get(key, entry.data.get(key, default)):
+            enabled.append(source)
+    if not any(source.last_update_success for source in enabled):
+        wait = min(
+            getattr(source.last_exception, "retry_after", None)
+            or source.update_interval.total_seconds()
+            for source in enabled
+        )
+        raise ConfigEntryNotReady(
+            translation_domain=DOMAIN,
+            translation_key="sources_unavailable",
+            **(
+                {"retry_after": wait}
+                if hasattr(ConfigEntryNotReady, "retry_after")
+                else {}
+            ),
+        )
+    for source in enabled:
+        if not source.last_update_success:
+            _LOGGER.warning(
+                "%s unavailable during setup, retrying automatically", source.name
+            )
+
     entry.runtime_data = KrisinformationRuntimeData(
         vma_coordinator=coordinator,
         api_client=api_client,
@@ -132,19 +301,60 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         notices_coordinator=notices_coordinator,
         event_tracker=event_tracker,
     )
-    await asyncio.gather(
-        news_coordinator.async_refresh(), notices_coordinator.async_refresh()
-    )
 
     await hass.config_entries.async_forward_entry_setups(
         entry, ["sensor", "binary_sensor"]
     )
 
+    runtime = entry.runtime_data
+    reload_scheduled = False
+
     async def _options_update_listener(hass: HomeAssistant, updated_entry: ConfigEntry):
-        await hass.config_entries.async_reload(updated_entry.entry_id)
+        nonlocal reload_scheduled
+        if reload_scheduled:
+            return
+        reload_scheduled = True
+        # HA starts listener tasks eagerly. Coalesce edits in this loop turn
+        # before creating the next coordinator from the final saved options.
+        await asyncio.sleep(0)
+        if getattr(updated_entry, "runtime_data", None) is not runtime:
+            return
+        if (
+            updated_entry.data == coordinator.config
+            and updated_entry.options == coordinator.options
+        ):
+            reload_scheduled = False
+            return
+        hass.config_entries.async_schedule_reload(updated_entry.entry_id)
 
     entry.async_on_unload(entry.add_update_listener(_options_update_listener))
+    # A user can submit a second change while the initial requests are waiting.
+    if entry.data != coordinator.config or entry.options != coordinator.options:
+        await _options_update_listener(hass, entry)
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Release per-source pauses and history after permanent removal."""
+    remove_retries(hass, entry.entry_id)
+    _remove_reminder(hass, entry)
+    hass.data[_REMINDER_FAILURES].discard(entry.entry_id)
+    runtime = getattr(entry, "runtime_data", None)
+    if runtime is None:
+        history = RevisionHistory(hass, entry.entry_id, "", "")
+        tracker = ContentEventTracker(hass, entry.entry_id)
+    else:
+        # Core can still remove the entry after a platform failed to unload.
+        # Stop late responses and use the original locks and pending timers.
+        for source in (
+            runtime.vma_coordinator,
+            runtime.news_coordinator,
+            runtime.notices_coordinator,
+        ):
+            source._entry_guard.close()
+        history = runtime.vma_coordinator._history
+        tracker = runtime.event_tracker
+    await asyncio.gather(history.async_remove(), tracker.async_remove())
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):
@@ -206,7 +416,7 @@ async def _async_migrate_registry_identifiers(
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Migrate old entry to the latest version."""
     if entry.version == 1:
-        _LOGGER.debug("Migrating config entry from v1 to v2 for %s", entry.title)
+        _LOGGER.debug("Migrating config entry from v1 to v2")
 
         # Keep existing data as-is (name, municipality)
         new_data = {**entry.data}
@@ -227,9 +437,9 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             version=2,
         )
 
-        _LOGGER.info("Migration to v2 successful for %s", entry.title)
+        _LOGGER.info("Migration to v2 successful")
     if entry.version == 2:
-        _LOGGER.debug("Migrating config entry from v2 to v3 for %s", entry.title)
+        _LOGGER.debug("Migrating config entry from v2 to v3")
         # Ensure API environment option exists and defaults to production
         new_options = {**entry.options}
         if CONF_API_ENV not in new_options:
@@ -239,9 +449,9 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             options=new_options,
             version=3,
         )
-        _LOGGER.info("Migration to v3 successful for %s", entry.title)
+        _LOGGER.info("Migration to v3 successful")
     if entry.version == 3:
-        _LOGGER.debug("Migrating config entry from v3 to v4 for %s", entry.title)
+        _LOGGER.debug("Migrating config entry from v3 to v4")
         new_data = dict(entry.data)
         new_options = dict(entry.options)
         option_defaults = {
@@ -266,9 +476,9 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             options=new_options,
             version=4,
         )
-        _LOGGER.info("Migration to v4 successful for %s", entry.title)
+        _LOGGER.info("Migration to v4 successful")
     if entry.version == 4:
-        _LOGGER.debug("Migrating config entry from v4 to v5 for %s", entry.title)
+        _LOGGER.debug("Migrating config entry from v4 to v5")
         new_options = dict(entry.options)
         new_options.setdefault(
             CONF_INCLUDE_SMHI_WEATHER_WARNINGS,
@@ -279,8 +489,24 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             options=new_options,
             version=5,
         )
-        _LOGGER.info("Migration to v5 successful for %s", entry.title)
+        _LOGGER.info("Migration to v5 successful")
+    if entry.version == 5 and entry.minor_version < 2:
+        if entry.options.get(
+            CONF_API_ENV, entry.data.get(CONF_API_ENV)
+        ) == API_ENV_TEST and not _test_event_reminder(hass, entry):
+            # The reminder is the only 5.2 migration. Leave it pending so
+            # Core retries it on the next load, without blocking live data.
+            return True
+        hass.config_entries.async_update_entry(entry, minor_version=2)
     return True
+
+
+@dataclass(frozen=True, slots=True)
+class _VmaDelivery:
+    """Events for exactly one accepted coordinator result."""
+
+    result: dict[str, list[dict]]
+    events: tuple[tuple[dict, str], ...]
 
 
 class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
@@ -294,17 +520,38 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         )
         self.session = session
         self.config_entry = config_entry
+        self._entry_guard = EntryGuard(config_entry)
         self.config = config_entry.data
         self.options = config_entry.options
+        self.environment = self._get_effective_option(CONF_API_ENV, API_ENV_PRODUCTION)
+        self._history = RevisionHistory(
+            hass,
+            config_entry.entry_id,
+            self.environment,
+            self.config.get(CONF_MUNICIPALITY, MUNICIPALITY_DEFAULT),
+        )
+        config_entry.async_on_unload(self._history.async_close)
 
         # State tracking for events
         self._incident_state: Dict[str, Dict[str, Any]] = {}
+        self._fallbacks: dict[str, dict] = {}
         self._events_initialized = False
+        self._delivery: _VmaDelivery | None = None
+        self._selected_languages: set[tuple[str, str]] = set()
+        self._source_content: dict[str, tuple] | None = None
 
         self._user_agent = self._compose_user_agent()
 
-        # Store default interval for backoff recovery
-        self._default_update_interval = update_interval
+        self.health = VmaHealth()
+        self.retry = source_retry(
+            hass,
+            config_entry.entry_id,
+            f"vma_{self.environment}",
+            VMA_UPDATE_INTERVAL_SECONDS,
+        )
+
+    async def _async_setup(self) -> None:
+        await self._history.async_load()
 
     def _get_effective_option(self, key: str, default: Any) -> Any:
         # Prefer options; fallback to original data for first-time setup values
@@ -316,9 +563,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         return self._get_effective_option(CONF_LANGUAGE, LANGUAGE_DEFAULT)
 
     def _get_filters(self) -> Dict[str, Any]:
-        environment = self._get_effective_option(CONF_API_ENV, API_ENV_PRODUCTION)
         return {
-            "active_only": True,  # Always enforce active-only per design
             "include_update_cancel": self._get_effective_option(
                 CONF_INCLUDE_UPDATE_CANCEL, INCLUDE_UPDATE_CANCEL_DEFAULT
             ),
@@ -326,7 +571,7 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                 CONF_SEVERITY_MIN, SEVERITY_MIN_DEFAULT
             ),
             "statuses": VMA_TEST_STATUSES
-            if environment == API_ENV_TEST
+            if self.environment == API_ENV_TEST
             else VMA_PRODUCTION_STATUSES,
         }
 
@@ -334,8 +579,9 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
         selected = self.config.get(CONF_MUNICIPALITY, MUNICIPALITY_DEFAULT)
         geocode = _get_geocode(selected)
         # Determine API environment
-        env = self._get_effective_option(CONF_API_ENV, API_ENV_PRODUCTION)
-        url = TEST_BASE_URL if env == API_ENV_TEST else PRODUCTION_BASE_URL
+        if self.environment not in (API_ENV_PRODUCTION, API_ENV_TEST):
+            raise UpdateFailed("Invalid VMA environment")
+        url = TEST_BASE_URL if self.environment == API_ENV_TEST else PRODUCTION_BASE_URL
         params: Dict[str, str] = {}
         if geocode:
             params["geocode"] = geocode
@@ -347,67 +593,259 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
     def _build_headers(self) -> Dict[str, str]:
         return {"User-Agent": self._user_agent, "Accept": "application/json"}
 
-    async def _async_update_data(self):
+    async def _async_fetch_snapshot(
+        self, *, recheck: bool = False
+    ) -> tuple[datetime, list[dict], dict[str, tuple]]:
+        """Validate one complete response without changing incidents or events."""
+        self._entry_guard.ensure_current(self)
+        self.retry.check()
         url, params = self._compose_url_and_params()
         headers = self._build_headers()
+        if recheck:
+            headers["Cache-Control"] = "no-cache"
+            self.retry.recheck_after = dt_util.utcnow() + _VMA_RECHECK_INTERVAL
+            self.health.older_snapshots.rechecks += 1
+        self.health.attempt()
         try:
-            async with asyncio.timeout(DEFAULT_TIMEOUT_SECONDS):
-                async with self.session.get(
-                    url, params=params, headers=headers
-                ) as response:
-                    if response.status == 429:
-                        retry_after = response.headers.get("Retry-After")
-                        if retry_after:
-                            try:
-                                wait_seconds = int(retry_after)
-                            except ValueError:
-                                wait_seconds = self.update_interval.total_seconds() * 2
-                        else:
-                            wait_seconds = self.update_interval.total_seconds() * 2
-                        wait_seconds = min(VMA_MAX_BACKOFF_SECONDS, wait_seconds)
-                        self.update_interval = timedelta(seconds=wait_seconds)
-                        raise UpdateFailed(
-                            f"VMA API rate limited requests; retrying in {wait_seconds:g} seconds"
-                        )
+            async with self.session.get(
+                url, params=params, headers=headers, allow_redirects=False
+            ) as response:
+                self._entry_guard.ensure_current(self)
+                self.health.observe_headers(response.headers)
+                if response.status in (429, 503):
+                    self.health.failure(
+                        "rate_limited" if response.status == 429 else "unavailable"
+                    )
+                    raise self.retry.defer(
+                        response.status, response.headers.get("Retry-After")
+                    )
+                data = await async_read_feed(response, vma=True)
+        except (TimeoutError, UpdateFailed):
+            raise
+        except (ClientResponseError, KrisinformationApiHttpError) as err:
+            self._entry_guard.ensure_current(self)
+            if isinstance(err, ClientResponseError) and 200 <= err.status < 300:
+                self.health.failure("invalid_response")
+                raise UpdateFailed("Invalid VMA response encoding") from None
+            self.health.failure("http")
+            raise UpdateFailed(f"VMA API returned HTTP {err.status}") from None
+        except ClientError:
+            self._entry_guard.ensure_current(self)
+            self.health.failure("network")
+            raise UpdateFailed("VMA API network error") from None
+        except (ValueError, TypeError):
+            self._entry_guard.ensure_current(self)
+            self.health.failure("invalid_response")
+            raise UpdateFailed("Invalid VMA response encoding") from None
 
-                    response.raise_for_status()
-                    data = await response.json()
-        except asyncio.TimeoutError as err:
+        self._entry_guard.ensure_current(self)
+        timestamp, records = validate_feed(data, dt_util.utcnow())
+        return timestamp, records, snapshot_content(records)
+
+    def _can_keep_empty(
+        self, records: list[dict], now: datetime, lag: timedelta
+    ) -> bool:
+        """Only reuse a confirmed raw empty feed from this loaded coordinator."""
+        last = self.health.last_success_at
+        return (
+            not records
+            and self._source_content == {}
+            # Preserve the existing confirmation for an isolated <=3s skew.
+            and (lag > _VMA_RECHECK_LAG or self.health.older_snapshots.consecutive > 0)
+            and not self._incident_state
+            and not self._fallbacks
+            and not self._history.deferred
+            and self.last_update_success
+            and self.health.error is None
+            and last is not None
+            and timedelta(0) <= now - last <= _VMA_EMPTY_MAX_AGE
+            and self.health.older_snapshots.consecutive < _VMA_EMPTY_MAX_POLLS
+        )
+
+    def _can_recheck(
+        self,
+        records: list[dict],
+        now: datetime,
+        last_poll: datetime | None,
+        changed: bool,
+    ) -> bool:
+        """Recheck a regular poll, never apply a lagging revision directly."""
+        if (
+            not self.last_update_success
+            or last_poll is None
+            or abs((now - last_poll).total_seconds() - VMA_UPDATE_INTERVAL_SECONDS)
+            > DEFAULT_TIMEOUT_SECONDS
+            or (self.retry.recheck_after is not None and now < self.retry.recheck_after)
+        ):
+            return False
+        if not changed:
+            return self._same_incidents(records, now)
+        return self._source_content is not None and any(
+            record["status"] == "Actual"
+            and record["scope"] == "Public"
+            and record["msgType"] in {"Alert", "Update", "Cancel"}
+            and record["identifier"] not in self._source_content
+            for record in records
+        )
+
+    async def _async_update_data(self):
+        rechecked = False
+        try:
+            # One deadline for both requests and the pause. The older response
+            # never reaches the event processor, even if confirmation fails.
+            async with asyncio.timeout(DEFAULT_TIMEOUT_SECONDS):
+                last_attempt = self.health.last_attempt_at
+                timestamp, records, content = await self._async_fetch_snapshot()
+                previous = self._history.source_time
+                now = dt_util.utcnow()
+                if (
+                    previous is not None
+                    and timestamp < previous <= now
+                    and previous - timestamp <= _VMA_MAX_LAG
+                ):
+                    lag = previous - timestamp
+                    if self._can_keep_empty(records, now, lag):
+                        # No new success time, storage checkpoint or event delivery.
+                        self.health.older(lag.total_seconds(), False, pending=True)
+                        return self.data
+                    changed = content != self._source_content
+                    # A new warning can follow two held polls. Measure its cadence
+                    # from the last request without extending the empty window.
+                    last = last_attempt if changed else self.health.last_success_at
+                    if (changed or lag <= _VMA_RECHECK_LAG) and self._can_recheck(
+                        records, now, last, changed
+                    ):
+                        self.health.older(lag.total_seconds(), changed, pending=True)
+                        await asyncio.sleep(_VMA_RECHECK_DELAY)
+                        timestamp, records, content = await self._async_fetch_snapshot(
+                            recheck=True
+                        )
+                        previous = self._history.source_time
+                        rechecked = True
+            if previous is not None and timestamp < previous:
+                # Only a harmless clock correction can reuse the last result.
+                # Never advance events or move the saved SR time backwards.
+                if (
+                    not rechecked
+                    and timestamp >= now
+                    and content == self._source_content
+                    and self._same_incidents(records, now)
+                ):
+                    # A correction counts as a successful poll. Retry any
+                    # failed checkpoints using only the accepted boundaries.
+                    self._history.remember_time(previous, content_changed=False)
+                    if not self._history.revision_storage_healthy:
+                        self._delivery = _VmaDelivery(self.data, ())
+                    self.retry.success()
+                    self.health.success()
+                    return self.data
+                self.health.older(
+                    (previous - timestamp).total_seconds(),
+                    None
+                    if self._source_content is None
+                    else content != self._source_content,
+                )
+                raise UpdateFailed("VMA snapshot predates the last successful one")
+            try:
+                result = self._process_snapshot(records=records)
+            except FutureReplacement as err:
+                # The SR clock, incident history and listeners keep the last
+                # accepted snapshot. Only remember how long a Cancel must last.
+                if err.deferred != self._history.deferred:
+                    self._history.deferred = err.deferred
+                    self._schedule_revision_save()
+                raise
+        except TimeoutError:
+            self._entry_guard.ensure_current(self)
+            self.health.failure("timeout")
             raise UpdateFailed(
                 f"VMA API request timed out after {DEFAULT_TIMEOUT_SECONDS} seconds"
-            ) from err
-        except UpdateFailed:
-            raise
-        except ClientResponseError as err:
-            raise UpdateFailed(
-                f"VMA API returned HTTP {err.status}: {err.message}"
-            ) from err
-        except ClientError as err:
-            raise UpdateFailed(f"VMA API network error: {err}") from err
-        except Exception as err:  # noqa: BLE001
-            raise UpdateFailed(f"Unexpected VMA API error: {err}") from err
+            ) from None
+        except InvalidFeed as err:
+            self.health.failure("invalid_response")
+            raise UpdateFailed(f"Invalid VMA response: {err}") from err
 
-        if self.update_interval != self._default_update_interval:
-            self.update_interval = self._default_update_interval
+        # Do not yield between accepting the feed and updating HA's listeners.
+        self._history.remember_time(
+            timestamp, content_changed=content != self._source_content
+        )
+        self._source_content = content
+        self.retry.success()
+        self.health.success()
+        if rechecked:
+            self.health.older_snapshots.confirmed += 1
+        return result
 
-        # Normalize and filter
-        language = self._get_language()
-        filters = self._get_filters()
-        normalized = self._normalize_data(data, language)
-        active_alerts = self._apply_filters(normalized, filters)
+    def _same_incidents(self, records: list[dict], now: datetime) -> bool:
+        """Check time-dependent CAP validity without committing revision changes."""
+        statuses = self._get_filters()["statuses"]
+        if self._fallbacks != continuing_fallbacks(
+            records, self._fallbacks, statuses, now
+        ):
+            return False
+        selected = resolve_incidents(
+            self._normalize_data(
+                {"alerts": records}, self._get_language(), self._fallbacks
+            ),
+            statuses,
+            now,
+            self._history.records.copy(),
+            set(),
+            future=self._history.deferred.copy(),
+            previous=self._incident_state if self._events_initialized else None,
+            retention=multilingual_expiries(records),
+        )
+        return {
+            key: msg["identifier"]
+            for key, msg in selected.items()
+            if not expired(msg, now)
+        } == {key: msg["identifier"] for key, msg in self._incident_state.items()}
 
-        # Events use the complete unfiltered CAP snapshot so sensor preferences do not
-        # suppress lifecycle notifications.
-        event_alerts = [
-            alert for alert in normalized if alert.get("status") in filters["statuses"]
-        ]
-        self._emit_events(event_alerts)
+    @callback
+    def async_update_listeners(self) -> None:
+        """Publish after enabled entities have written this result to HA."""
+        delivery, self._delivery = self._delivery, None
+        super().async_update_listeners()
+        if (
+            delivery is None
+            or delivery.result is not self.data
+            or not self.last_update_success
+            or not self._entry_guard.current
+        ):
+            return
+        for message, reason in delivery.events:
+            self._publish_event(message, reason)
+        self._schedule_revision_save()
 
-        return {"alerts": active_alerts}
+    @callback
+    def _schedule_revision_save(self) -> None:
+        # Own the write independently of the scheduled refresh. A reload
+        # drains the writer even if it cancels that refresh.
+        self.config_entry.async_create_task(
+            self.hass,
+            self._async_save_revisions(),
+            "Save VMA revisions",
+            eager_start=True,
+        )
+
+    async def _async_save_revisions(self) -> None:
+        """Finish an accepted write without claiming success for new settings."""
+        await self._history.async_save()
+        if not self._entry_guard.current:
+            self.last_update_success = False
 
     def _normalize_data(
-        self, raw: Dict[str, Any], language: str
+        self,
+        raw: Dict[str, Any],
+        language: str,
+        continuing: dict[str, dict] | None = None,
     ) -> List[Dict[str, Any]]:
+        # Prefer an already selected, still valid fallback over a newly
+        # inserted third language. Read the text only from the new response.
+        languages = {
+            message["identifier"]: message["info"]["language"]
+            for message in (continuing or {}).values()
+        }
         alerts = raw.get("alerts") or []
         normalized: List[Dict[str, Any]] = []
         for alert in alerts:
@@ -420,7 +858,19 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
                     info_obj = i
                     break
             if info_obj is None and info_list:
-                info_obj = info_list[0]
+                prior = languages.get(alert.get("identifier"))
+                info_obj = (
+                    next(
+                        (
+                            block
+                            for block in info_list
+                            if block.get("language") == prior
+                        ),
+                        info_list[0],
+                    )
+                    if prior
+                    else info_list[0]
+                )
 
             area_list = info_obj.get("area") if info_obj else []
             resources = info_obj.get("resource") if info_obj else []
@@ -471,130 +921,204 @@ class KrisinformationDataUpdateCoordinator(DataUpdateCoordinator):
             )
         return normalized
 
-    def _apply_filters(
-        self, alerts: List[Dict[str, Any]], filters: Dict[str, Any]
-    ) -> List[Dict[str, Any]]:
-        active_only: bool = filters.get("active_only", True)
-        include_update_cancel: bool = filters.get("include_update_cancel", False)
-        severity_min: str = filters.get("severity_min", SEVERITY_MIN_DEFAULT)
-        statuses: frozenset[str] = filters.get("statuses", VMA_PRODUCTION_STATUSES)
-        min_index = (
-            SEVERITY_ORDER.index(severity_min) if severity_min in SEVERITY_ORDER else 0
+    @staticmethod
+    def _meets_severity(message: dict, filters: dict) -> bool:
+        severity = message["info"]["severity"]
+        minimum = filters["severity_min"]
+        return (
+            severity not in SEVERITY_ORDER
+            or minimum not in SEVERITY_ORDER
+            or SEVERITY_ORDER.index(severity) >= SEVERITY_ORDER.index(minimum)
         )
 
-        def is_active(a: Dict[str, Any]) -> bool:
-            info = a.get("info") or {}
-            now = dt_util.utcnow()
-            try:
-                exp = (
-                    self._parse_iso(info.get("expires"))
-                    if info.get("expires")
-                    else None
-                )
-                eff = (
-                    self._parse_iso(info.get("effective"))
-                    if info.get("effective")
-                    else None
-                )
-                onset = (
-                    self._parse_iso(info.get("onset")) if info.get("onset") else None
-                )
-            except Exception:  # noqa: BLE001
-                exp = eff = onset = None
-            start = (
-                eff or onset or self._parse_iso(a.get("sent"))
-                if a.get("sent")
-                else None
-            )
-            if exp and now >= exp:
-                return False
-            if start and now < start:
-                return False
-            return True
-
-        result: List[Dict[str, Any]] = []
-        for a in alerts:
-            if a.get("status") not in statuses:
+    def _initial_fallbacks(
+        self, records: list[dict], now: datetime
+    ) -> tuple[dict[str, dict], set[tuple[str, str]]]:
+        """Rebuild only matching fallback candidates from the first live response."""
+        candidates = {}
+        seen = set()
+        preferred = self._get_language()
+        selection = fallback_key(preferred, preferred)
+        for record in records:
+            if record["msgType"] not in {"Alert", "Update"}:
                 continue
-            msg_type = a.get("msgType")
-            if not include_update_cancel and msg_type in {"Update", "Cancel"}:
-                continue
-            info = a.get("info") or {}
-            severity = info.get("severity")
-            if severity in SEVERITY_ORDER:
-                if SEVERITY_ORDER.index(severity) < min_index:
+            matches = {}
+            for incident in record["incidents"].split():
+                row = self._history.records.get(incident)
+                if (
+                    not row
+                    or row["until"] <= now.timestamp()
+                    or row["id"] != record["identifier"]
+                    or row["kind"] != record["msgType"]
+                    or row["sent"] != parse_time(record["sent"]).timestamp()
+                ):
                     continue
-            if active_only and not is_active(a):
+                if row.get("selected_language") == selection:
+                    seen.add((incident, record["identifier"]))
+                if isinstance(row.get("fallback"), str):
+                    matches.setdefault(row["fallback"], []).append(incident)
+            if not matches:
                 continue
-            result.append(a)
+            for block in record["info"]:
+                language = block["language"]
+                incidents = matches.get(fallback_key(preferred, language))
+                if not incidents:
+                    continue
+                (message,) = self._normalize_data({"alerts": [record]}, language)
+                for incident in incidents:
+                    candidates[incident] = {
+                        **message,
+                        "incident_id": incident,
+                        "environment": self.environment,
+                    }
+                    if self._history.records[incident].get("preferred_seen") is True:
+                        seen.add((incident, record["identifier"]))
+        return candidates, seen
+
+    def _process_snapshot(
+        self, messages: list[dict] | None = None, *, records: list[dict] | None = None
+    ) -> dict[str, list[dict]]:
+        """Use the same revisions for states and events, before display filters."""
+        filters = self._get_filters()
+        now = dt_util.utcnow()
+        previous = self._fallbacks
+        seen = set()
+        if not self._events_initialized:
+            previous, seen = self._initial_fallbacks(records or [], now)
+        continuing = continuing_fallbacks(
+            records or [], previous, filters["statuses"], now
+        )
+        if messages is None:
+            messages = self._normalize_data(
+                {"alerts": records}, self._get_language(), continuing
+            )
+        repeated_cancels: set[str] = set()
+        current = resolve_incidents(
+            messages,
+            filters["statuses"],
+            now,
+            self._history.records,
+            repeated_cancels,
+            future=self._history.deferred,
+            previous=self._incident_state if self._events_initialized else None,
+            retention=multilingual_expiries(records or []),
+        )
+        expired_ids = {key for key, message in current.items() if expired(message, now)}
+        for key in expired_ids:
+            del current[key]
+        if seen:
+            # Only a live, matching incident can carry a prior delivery forward.
+            self._selected_languages = {
+                (key, message["identifier"])
+                for key, message in (continuing | current).items()
+                if (key, message["identifier"]) in seen
+            }
+        active = []
+        updates = []
+        for message in current.values():
+            message["environment"] = self.environment
+            if not self._meets_severity(message, filters):
+                continue
+            if message["msgType"] != "Cancel":
+                active.append(message)
+            if filters["include_update_cancel"] and message["msgType"] in {
+                "Update",
+                "Cancel",
+            }:
+                updates.append(message)
+        result = {"alerts": active, "messages": updates}
+        self._delivery = _VmaDelivery(
+            result,
+            tuple(
+                self._snapshot_events(
+                    current, expired_ids, now, repeated_cancels, continuing
+                )
+            ),
+        )
         return result
 
-    def _parse_iso(self, value: Optional[str]) -> Optional[datetime]:
-        if not value:
-            return None
-        try:
-            # Ensure timezone-aware UTC
-            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt.astimezone(timezone.utc)
-        except Exception:  # noqa: BLE001
-            return None
+    @callback
+    def _publish_event(self, message: dict, reason: str) -> None:
+        """Attach stable automation context without changing the sensor snapshot."""
+        language = message["info"]["language"] or ""
+        self.hass.bus.async_fire(
+            _EVENT_NAMES[self.environment][reason],
+            {
+                **message,
+                "config_entry_id": self.config_entry.entry_id,
+                "source": "vma",
+                "reason": reason,
+                "confirmed": reason not in {"missing", "expired"},
+                "revision": f"{message['identifier']}:{language}",
+            },
+        )
 
-    @staticmethod
-    def _incident_key(alert: Dict[str, Any]) -> str | None:
-        """Return a stable lifecycle key for a CAP alert."""
-        if incidents := str(alert.get("incidents") or "").split():
-            return " ".join(sorted(incidents))
-
-        if references := str(alert.get("references") or "").split():
-            referenced_ids = []
-            for reference in references:
-                parts = reference.split(",")
-                referenced_ids.append(parts[1] if len(parts) > 1 else parts[0])
-            return " ".join(sorted(referenced_ids))
-
-        identifier = alert.get("identifier")
-        return str(identifier) if identifier else None
-
-    def _emit_events(self, current: List[Dict[str, Any]]) -> None:
-        """Emit VMA lifecycle events after the initial snapshot is established."""
-        current_state = {
-            incident_key: alert
-            for alert in current
-            if (incident_key := self._incident_key(alert))
+    def _snapshot_events(
+        self,
+        current: dict[str, dict],
+        expired_ids: set[str],
+        now: datetime,
+        repeated_cancels: set[str],
+        continuing: dict[str, dict],
+    ) -> Iterator[tuple[dict, str]]:
+        """Compare complete snapshots. Reserve canceled for explicit CAP Cancel."""
+        previous_state = self._fallbacks | self._incident_state
+        self._incident_state = current
+        # A preferred translation can hide an already delivered language.
+        # Never restore that language to the sensor or past a newer boundary.
+        self._fallbacks = {
+            key: message
+            for key, message in continuing.items()
+            if self._history.records.get(key, {}).get("id") == message["identifier"]
         }
-
+        self._fallbacks.update(
+            (key, message)
+            for key, message in current.items()
+            if message["msgType"] != "Cancel"
+            and message["info"]["language"] != self._get_language()
+        )
+        present = self._fallbacks | current
+        # Remember a delivered language only while this incident revision exists.
+        selected = {
+            (incident, message["identifier"])
+            for incident, message in current.items()
+            if message["info"]["language"] == self._get_language()
+        }
+        arrived = selected - self._selected_languages
+        self._selected_languages.intersection_update(
+            (incident, message["identifier"]) for incident, message in present.items()
+        )
+        self._selected_languages.update(selected)
+        self._history.remember_fallbacks(
+            self._get_language(), self._fallbacks, self._selected_languages
+        )
         if not self._events_initialized:
-            self._incident_state = current_state
             self._events_initialized = True
             return
-
-        previous_state = self._incident_state
-        for incident_key, alert in current_state.items():
-            previous = previous_state.get(incident_key)
+        reasons = {"Alert": "new", "Update": "updated", "Cancel": "canceled"}
+        for incident, message in current.items():
+            if incident in repeated_cancels:
+                continue
+            previous = previous_state.get(incident)
             if previous and (
-                previous.get("identifier") == alert.get("identifier")
-                and previous.get("msgType") == alert.get("msgType")
+                previous["identifier"] == message["identifier"]
+                and previous["msgType"] == message["msgType"]
             ):
+                if (
+                    message["msgType"] != "Cancel"
+                    and (incident, message["identifier"]) in arrived
+                ):
+                    yield message, "translated"
                 continue
+            yield message, reasons[message["msgType"]]
 
-            if alert.get("msgType") == "Alert":
-                self.hass.bus.async_fire(EVENT_NEW_ALERT, alert)
-            elif alert.get("msgType") == "Update":
-                self.hass.bus.async_fire(EVENT_UPDATED_ALERT, alert)
-            elif alert.get("msgType") == "Cancel":
-                self.hass.bus.async_fire(EVENT_CANCELED_ALERT, alert)
-
-        for incident_key in previous_state.keys() - current_state.keys():
-            previous = previous_state[incident_key]
-            if previous.get("msgType") == "Cancel":
+        for incident in sorted(previous_state.keys() - present.keys()):
+            previous = previous_state[incident]
+            if previous["msgType"] == "Cancel":
                 continue
-            canceled = {
-                **previous,
-                "msgType": "Cancel",
-                "references": previous.get("identifier"),
-            }
-            self.hass.bus.async_fire(EVENT_CANCELED_ALERT, canceled)
-
-        self._incident_state = current_state
+            reason = (
+                "expired"
+                if incident in expired_ids or expired(previous, now)
+                else "missing"
+            )
+            yield previous, reason

@@ -389,66 +389,31 @@ class TestRequestContract:
         assert set(params) == {"geocode"}
 
 
-class TestRateLimiting:
-    """Test 429 rate limiting handling."""
+async def test_rate_limit_survives_setup_retry(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    empty_response: dict[str, Any],
+    freezer,
+) -> None:
+    """A forced reload cannot bypass the upstream delay on first setup."""
+    freezer.move_to("2026-12-01T10:00:00Z")
+    aioclient_mock.get(PRODUCTION_BASE_URL, status=429, headers={"Retry-After": "1800"})
+    mock_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert aioclient_mock.call_count == 1
 
-    async def test_429_increases_update_interval(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-        aioclient_mock: AiohttpClientMocker,
-        empty_response: dict[str, Any],
-    ) -> None:
-        """Test 429 response increases the update interval."""
-        # First request succeeds
-        aioclient_mock.get(PRODUCTION_BASE_URL, json=empty_response)
-        mock_config_entry.add_to_hass(hass)
-
-        await hass.config_entries.async_setup(mock_config_entry.entry_id)
-        await hass.async_block_till_done()
-        coordinator = mock_config_entry.runtime_data.vma_coordinator
-
-        original_interval = coordinator.update_interval
-
-        aioclient_mock.clear_requests()
-        # Second request rate limited
-        aioclient_mock.get(
-            PRODUCTION_BASE_URL,
-            status=429,
-            headers={"Retry-After": "600"},
-        )
-
-        await coordinator.async_refresh()
-
-        # Interval should have increased
-        assert coordinator.update_interval > original_interval
-        assert coordinator.last_update_success is False
-
-    async def test_429_max_interval_capped(
-        self,
-        hass: HomeAssistant,
-        mock_config_entry: MockConfigEntry,
-        aioclient_mock: AiohttpClientMocker,
-        empty_response: dict[str, Any],
-    ) -> None:
-        """Test 429 response caps interval at 900 seconds."""
-        # First request succeeds
-        aioclient_mock.get(PRODUCTION_BASE_URL, json=empty_response)
-        mock_config_entry.add_to_hass(hass)
-
-        await hass.config_entries.async_setup(mock_config_entry.entry_id)
-        await hass.async_block_till_done()
-        coordinator = mock_config_entry.runtime_data.vma_coordinator
-
-        aioclient_mock.clear_requests()
-        aioclient_mock.get(PRODUCTION_BASE_URL, status=429)
-
-        # Trigger multiple 429s
-        for _ in range(5):
-            await coordinator.async_refresh()
-
-        # Interval should be capped at 900 seconds
-        assert coordinator.update_interval.total_seconds() <= 900
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(PRODUCTION_BASE_URL, json=empty_response)
+    await hass.config_entries.async_reload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert aioclient_mock.call_count == 0
+    freezer.move_to("2026-12-01T10:30:00Z")
+    assert await hass.config_entries.async_reload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert aioclient_mock.call_count == 1
+    assert mock_config_entry.runtime_data.vma_coordinator.last_update_success
 
 
 class TestPolling:
@@ -576,11 +541,9 @@ class TestFiltering:
 
         for status in ("Test", "Exercise"):
             normalized[0]["status"] = status
-            assert (
-                coordinator._apply_filters(normalized, coordinator._get_filters()) == []
-            )
+            assert coordinator._process_snapshot(normalized)["alerts"] == []
 
-    async def test_test_environment_includes_test_messages(
+    async def test_test_environment_includes_exercises(
         self,
         hass: HomeAssistant,
         single_alert_response: dict[str, Any],
@@ -601,59 +564,38 @@ class TestFiltering:
             hass, MagicMock(), entry, timedelta(seconds=60)
         )
         normalized = coordinator._normalize_data(single_alert_response, "sv-SE")
-        normalized[0]["status"] = "Test"
+        normalized[0]["status"] = "Exercise"
 
-        assert coordinator._apply_filters(normalized, coordinator._get_filters())
+        assert coordinator._process_snapshot(normalized)["alerts"]
 
-    async def test_filter_excludes_update_cancel_by_default(
+    @pytest.mark.parametrize("enabled", [False, True])
+    async def test_updates_keep_incidents_active_and_cancellations_never_count(
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
-        update_cancel_response: dict[str, Any],
-    ) -> None:
-        """Test Update and Cancel message types are excluded by default."""
-        from custom_components.krisinformation import (
-            KrisinformationDataUpdateCoordinator,
-        )
-
-        mock_config_entry.add_to_hass(hass)
-        session = MagicMock()
-
-        coordinator = KrisinformationDataUpdateCoordinator(
-            hass, session, mock_config_entry, timedelta(seconds=300)
-        )
-
-        normalized = coordinator._normalize_data(update_cancel_response, "sv-SE")
-        filters = coordinator._get_filters()
-        filtered = coordinator._apply_filters(normalized, filters)
-
-        # Both Update and Cancel should be filtered out
-        assert len(filtered) == 0
-
-    async def test_filter_includes_update_cancel_when_enabled(
-        self,
-        hass: HomeAssistant,
         mock_config_entry_include_updates: MockConfigEntry,
         update_cancel_response: dict[str, Any],
+        aioclient_mock: AiohttpClientMocker,
+        enabled: bool,
     ) -> None:
-        """Test Update and Cancel included when option enabled."""
-        from custom_components.krisinformation import (
-            KrisinformationDataUpdateCoordinator,
-        )
-
-        mock_config_entry_include_updates.add_to_hass(hass)
-        session = MagicMock()
-
-        coordinator = KrisinformationDataUpdateCoordinator(
-            hass, session, mock_config_entry_include_updates, timedelta(seconds=300)
-        )
-
-        normalized = coordinator._normalize_data(update_cancel_response, "sv-SE")
-        filters = coordinator._get_filters()
-        filtered = coordinator._apply_filters(normalized, filters)
-
-        # Both should be included
-        assert len(filtered) == 2
+        """The saved option controls a separate list on both VMA entities."""
+        entry = mock_config_entry_include_updates if enabled else mock_config_entry
+        aioclient_mock.get(PRODUCTION_BASE_URL, json=update_cancel_response)
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        for domain, expected in (("sensor", "1"), ("binary_sensor", "on")):
+            (entity,) = [
+                state
+                for state in hass.states.async_all(domain)
+                if "krisinformation" in state.entity_id
+            ]
+            assert entity.state == expected
+            assert [a["msgType"] for a in entity.attributes["alerts"]] == ["Update"]
+            expected_messages = ["Update", "Cancel"] if enabled else []
+            assert [
+                a["msgType"] for a in entity.attributes["messages"]
+            ] == expected_messages
 
     async def test_filter_severity_minimum(
         self,
@@ -674,8 +616,7 @@ class TestFiltering:
         )
 
         normalized = coordinator._normalize_data(multiple_alerts_response, "sv-SE")
-        filters = coordinator._get_filters()
-        filtered = coordinator._apply_filters(normalized, filters)
+        filtered = coordinator._process_snapshot(normalized)["alerts"]
 
         # Only Severe and Extreme should remain (Minor and Moderate excluded)
         severities = [a["info"]["severity"] for a in filtered]
@@ -814,8 +755,11 @@ class TestEvents:
         events = []
         hass.bus.async_listen("krisinformation_new_alert", events.append)
 
-        coordinator._emit_events([])
-        coordinator._emit_events(normalized)
+        coordinator.async_set_updated_data(coordinator._process_snapshot([]))
+        result = coordinator._process_snapshot(normalized)
+        assert not events
+        coordinator.async_set_updated_data(result)
+        coordinator.async_update_listeners()
         await hass.async_block_till_done()
 
         assert [event.data["identifier"] for event in events] == ["alert-001"]
@@ -843,9 +787,8 @@ class TestEvents:
         hass.bus.async_listen("krisinformation_updated_alert", updated_events.append)
         hass.bus.async_listen("krisinformation_canceled_alert", canceled_events.append)
 
-        coordinator._emit_events(initial)
-        coordinator._emit_events([lifecycle[0]])
-        coordinator._emit_events([canceled])
+        for messages in (initial, [lifecycle[0]], [canceled]):
+            coordinator.async_set_updated_data(coordinator._process_snapshot(messages))
         await hass.async_block_till_done()
 
         assert [event.data["identifier"] for event in updated_events] == [

@@ -1,4 +1,5 @@
 {
+  "timestamp": "2024-01-15T16:00:00+01:00",
   "alerts": [
     {
       "identifier": "alert-001",
@@ -13,9 +14,13 @@
       "info": [
         {
           "language": "sv-SE",
-          "category": "Safety",
+          "category": [
+            "Safety"
+          ],
           "event": "Viktigt meddelande till allmänheten",
-          "responseType": "Monitor",
+          "responseType": [
+            "Monitor"
+          ],
           "urgency": "Immediate",
           "severity": "Severe",
           "certainty": "Observed",
@@ -32,19 +37,24 @@
               "areaDesc": "Stockholms län",
               "geocode": [
                 {
-                  "valueName": "NUTS3",
-                  "value": "SE110"
+                  "valueName": "Län",
+                  "value": "01"
                 }
               ]
             }
           ],
-          "resource": []
+          "resource": [],
+          "senderName": "Exempelmyndigheten"
         },
         {
           "language": "en-US",
-          "category": "Safety",
+          "category": [
+            "Safety"
+          ],
           "event": "Important public announcement",
-          "responseType": "Monitor",
+          "responseType": [
+            "Monitor"
+          ],
           "urgency": "Immediate",
           "severity": "Severe",
           "certainty": "Observed",
@@ -58,10 +68,17 @@
           "web": "https://www.krisinformation.se",
           "area": [
             {
-              "areaDesc": "Stockholm County"
+              "areaDesc": "Stockholm County",
+              "geocode": [
+                {
+                  "valueName": "Län",
+                  "value": "01"
+                }
+              ]
             }
           ],
-          "resource": []
+          "resource": [],
+          "senderName": "Exempelmyndigheten"
         }
       ]
     }

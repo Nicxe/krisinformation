@@ -196,3 +196,20 @@ def production_url() -> str:
 def test_url() -> str:
     """Return the test API URL."""
     return TEST_BASE_URL
+
+
+@pytest.fixture
+def cap_alert(freezer) -> dict[str, Any]:
+    """Use a short real-world validity window at a fixed instant."""
+    from .cap import CAP_TIME
+
+    freezer.move_to(CAP_TIME)
+    return load_fixture("vma_cap_v3.json")["alerts"][0]
+
+
+@pytest.fixture
+def vma_feed(hass, aioclient_mock, mock_config_entry):
+    """Provide an isolated VMA-only config entry."""
+    from .cap import VmaFeed
+
+    return VmaFeed(hass, aioclient_mock, mock_config_entry)
