@@ -25,6 +25,22 @@ test('only the exact same-repository promotion can supply the introduction', () 
   assert.deepEqual(closingIssues('fix: Correct data\n\nRefs #12', repo), []);
 });
 
+test('editorial comments cannot hide the following release notes', () => {
+  const { repo } = options;
+  const intro = text => editorialFor([{
+    merged_at: '2026-12-31', merge_commit_sha: 'sha',
+    base: { ref: 'main', repo: { full_name: repo } },
+    head: { ref: 'beta', repo: { full_name: repo } },
+    body: `<!-- release-editorial:start -->${text}<!-- release-editorial:end -->`
+  }], repo, 'main', 'sha');
+
+  assert.equal(intro('<!-- first -->\n<!-- second\nline -->'), '');
+  assert.equal(intro('Try **thi<!-- prompt -->s** card.'), 'Try **this** card.');
+  assert.throws(() => intro('Before <!-- unfinished'), /Invalid release editorial/);
+  assert.throws(() => intro('Before <!-- outer <!-- inner --> after -->'), /Invalid release editorial/);
+  assert.throws(() => intro('Before <!<!-- prompt -->-- after'), /Invalid release editorial/);
+});
+
 test('release notes keep old entries and separate new credits from resolved issues', async t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ha-notes-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));

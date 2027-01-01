@@ -19,7 +19,16 @@ function editorialFor(pulls, repo, branch, head) {
   if (first < 0 || last < first || first !== body.lastIndexOf(start) || last !== body.lastIndexOf(end)) {
     throw new Error('Invalid release editorial block');
   }
-  return body.slice(first + start.length, last).replace(/<!--[\s\S]*?-->/g, '').trim();
+  const [opening, ...comments] = body.slice(first + start.length, last).split('<!--');
+  let intro = opening;
+  for (const comment of comments) {
+    const close = comment.indexOf('-->');
+    if (close < 0) throw new Error('Invalid release editorial comment');
+    intro += comment.slice(close + 3);
+  }
+  // Removing a comment can join two fragments into a new comment opener.
+  if (intro.includes('<!--')) throw new Error('Invalid release editorial comment');
+  return intro.trim();
 }
 
 function closingIssues(message, repo) {
